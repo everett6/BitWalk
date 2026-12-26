@@ -119,8 +119,16 @@ def test_original_theta_design_misses_theorem1():
 def test_exact_mode_basis_is_orthonormal_and_capacity_is_checked():
     basis = make_codec().basis
     assert torch.allclose(basis @ basis.T, torch.eye(4, device=DEVICE), atol=1e-6)
-    with pytest.raises(ValueError):
-        RoPEBitWalkCodec(d=32, steps=32)
+    for d in (20, 48, 64):
+        for steps in range(1, 33):
+            lossless = 4 * steps <= d or (4 * steps <= 2 * d and d % steps == 0)
+            if not lossless:  # e.g. d=64, steps=24 would silently lose 90% of paths
+                with pytest.raises(ValueError):
+                    RoPEBitWalkCodec(d, steps)
+                continue
+            codec = RoPEBitWalkCodec(d, steps)
+            paths = codec.random_paths(500)
+            assert torch.equal(codec.decode(codec.encode(paths)), paths), (d, steps)
 
 
 def test_connector_routes_and_stack():

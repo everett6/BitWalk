@@ -10,7 +10,7 @@
     "lambda_kl": 0.1,
     "seed": 0,
     "allow_download": false,
-    "out": "/home/everett/BitWalk/results/paper1_ablation"
+    "out": "results/paper1_ablation"
   },
   "results": {
     "1 base, no token": {

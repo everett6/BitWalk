@@ -6,16 +6,19 @@ from .engram import ArtificialEngramModule
 from .hypernet import RecurrentBitWalkHyperContext, ZeroBloatBitWalkHyperAdapter, build_svd_kitchen_basis
 from .rl import LatentBitWalkGRUProposer, ReplayGoals, evolve, grpo_rl_step
 from .swarm import LatentAgentSwarm, SubtractiveMatrixGrader, SwarmRoPECodec
+from .unified_engine import HybridTokenLatentRunner, SketchBridgeArchitect
 
 __all__ = [
     "CODEBOOKS",
     "ArtificialEngramModule",
     "BitWalkSoftTokenBridge",
+    "HybridTokenLatentRunner",
     "LatentAgentSwarm",
     "LatentBitWalkGRUProposer",
     "RecurrentBitWalkHyperContext",
     "ReplayGoals",
     "RoPEBitWalkCodec",
+    "SketchBridgeArchitect",
     "Stacked25DConnector",
     "Step0Router",
     "SubtractiveMatrixGrader",

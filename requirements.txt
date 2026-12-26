@@ -5,3 +5,5 @@ accelerate
 numpy
 matplotlib
 pytest
+scikit-learn
+pyarrow

@@ -8,7 +8,6 @@ walk, so arms 1-3 cannot succeed except by luck. Arm 5 writes the same walk in t
 from __future__ import annotations
 
 import argparse
-import json
 import random
 import sys
 import time
@@ -19,7 +18,9 @@ import torch.nn.functional as F
 from torch import Tensor
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+from common import out_path, save  # noqa: E402
+
 from bitwalk import CODEBOOKS, BitWalkSoftTokenBridge, RoPEBitWalkCodec, forced_latent_alignment_step  # noqa: E402
 from bitwalk.bridge import splice_soft_token, symmetric_kl  # noqa: E402
 from bitwalk.codec import DOWN, UP  # noqa: E402
@@ -81,7 +82,7 @@ def train(model, task: Task, args, rng, held_out: set, bridge=None, codec=None) 
         groups.append({"params": list(bridge.parameters()), "lr": args.bridge_lr})
     optimizer = torch.optim.AdamW(groups, weight_decay=0.0)
     schedule = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, [g["lr"] for g in groups], total_steps=args.train_steps, pct_start=0.05
+        optimizer, [g["lr"] for g in groups], total_steps=args.train_steps, pct_start=0.050001  # exactly one warm-up step would divide by zero
     )
     log, start = [], time.time()
     for step in range(1, args.train_steps + 1):
@@ -184,8 +185,9 @@ def main() -> None:
     parser.add_argument("--lambda_kl", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--allow_download", action="store_true", help="fetch the model if it is not cached")
-    parser.add_argument("--out", default=str(ROOT / "results" / "paper1_ablation"))
+    parser.add_argument("--out", default="results/paper1_ablation")
     args = parser.parse_args()
+    out = out_path(args.out)
 
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -244,11 +246,8 @@ def main() -> None:
     ]
     lines.append("\nPeak training VRAM: " + ", ".join(f"{k} {v:.2f} GB" for k, v in train_vram.items()))
     print("\n" + "\n".join(lines))
-    out = Path(args.out)
-    out.parent.mkdir(exist_ok=True)
-    out.with_suffix(".md").write_text("\n".join(lines) + "\n")
     record = {"args": vars(args), "results": results, "train_vram_gb": train_vram, "train_log": logs}
-    out.with_suffix(".json").write_text(json.dumps(record, indent=2))
+    save(out, record, "\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":

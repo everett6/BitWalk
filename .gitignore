@@ -2,3 +2,5 @@
 __pycache__/
 .pytest_cache/
 checkpoints/
+data/
+results/*.partial.json

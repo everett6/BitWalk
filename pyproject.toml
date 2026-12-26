@@ -1,3 +1,8 @@
+[project]
+name = "bitwalk"
+version = "0.1.0"
+license = { text = "Proprietary - All Rights Reserved" }
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 filterwarnings = ["ignore:The pynvml package:FutureWarning"]

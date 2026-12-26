@@ -14,6 +14,7 @@ CODEBOOKS: dict[str, tuple[str, str, str, str]] = {
     "AST": ("DOWN", "UP", "NEXT", "COMMIT"),
     "KERNEL": ("TILE_SPLIT", "MEM_STAGE", "WARP_FUSE", "SYNC_VEC"),
     "GRID": ("FORWARD", "TURN_LEFT", "TURN_RIGHT", "ANCHOR"),
+    "PROGRAM": ("ENTER_LOOP", "ENTER_BRANCH", "POP_SCOPE", "COMMIT_OP"),
 }
 
 
@@ -25,7 +26,8 @@ class RoPEBitWalkCodec(nn.Module):
     Modes:
         exact: evenly spaced frequencies ``pi (k + 1/2) / K`` with ``K = d / 2`` and basis vectors that
             are themselves rotations by ``c * T`` steps. Every (step, symbol) pair is then a distinct
-            rotation offset with zero cross-talk, so decoding is lossless while ``4T <= 2d``.
+            rotation offset with zero cross-talk, so decoding is lossless if ``4T <= d``. Offsets that
+            differ by ``d`` are exact negatives; if T divides d they are the same step, so ``4T <= 2d`` works.
         theta: the original design, ``theta ** (-2k / d)`` with a random orthonormal basis. Neighbouring
             steps overlap heavily, so argmax decoding is lossy. Kept for comparison.
     """
@@ -36,8 +38,8 @@ class RoPEBitWalkCodec(nn.Module):
             raise ValueError("d must be even and steps must be in 1..32")
         if mode not in ("exact", "theta"):
             raise ValueError(f"unknown mode {mode!r}")
-        if mode == "exact" and 4 * steps > 2 * d:
-            raise ValueError(f"exact mode needs 4 * steps <= 2 * d, got steps={steps}, d={d}")
+        if mode == "exact" and 4 * steps > (d if d % steps else 2 * d):
+            raise ValueError(f"exact mode needs 4 * steps <= d (2 * d if steps divides d), got steps={steps}, d={d}")
         self.d, self.steps, self.mode, self.theta = d, steps, mode, theta
         half = d // 2
         k = torch.arange(half, dtype=torch.float64)
@@ -113,7 +115,7 @@ class RoPEBitWalkCodec(nn.Module):
 def validate_trace(symbols: Tensor, domain: str = "AST") -> Tensor:
     """(..., T) -> (...) bool. AST walks must never pop below the root and must close every block.
 
-    KERNEL and GRID define no scoping rule, so every 2-bit code is legal there.
+    The other domains define no rule here, so every 2-bit code is legal.
     """
     if domain != "AST":
         return torch.ones(symbols.shape[:-1], dtype=torch.bool, device=symbols.device)

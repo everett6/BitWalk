@@ -8,7 +8,6 @@ effect of the soft token.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import sys
 import time
@@ -20,7 +19,9 @@ import torch.nn.functional as F
 from torch import Tensor
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+from common import out_path, save  # noqa: E402
+
 from bitwalk import BitWalkSoftTokenBridge, RoPEBitWalkCodec, forced_latent_alignment_step  # noqa: E402
 from bitwalk.bridge import splice_soft_token  # noqa: E402
 from bitwalk.grid import (  # noqa: E402
@@ -113,7 +114,7 @@ def train_adapter(arm: str, model, prompts: Prompts, p: Puzzles, plans: Tensor, 
         groups.append({"params": list(bridge.parameters()), "lr": args.bridge_lr})
     optimizer = torch.optim.AdamW(groups, weight_decay=0.0)
     schedule = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, [g["lr"] for g in groups], total_steps=args.steps, pct_start=0.05
+        optimizer, [g["lr"] for g in groups], total_steps=args.steps, pct_start=0.050001  # exactly one warm-up step would divide by zero
     )
     log, begin = [], time.time()
     order = torch.cat([torch.randperm(len(p)) for _ in range(args.steps * args.batch_size // len(p) + 1)])
@@ -218,6 +219,7 @@ def main() -> None:
     parser.add_argument("--allow_download", action="store_true", help="fetch the model if it is not cached")
     parser.add_argument("--out", default="results/reasoning_vs_baseline", help="output path without extension")
     args = parser.parse_args()
+    dest = out_path(args.out)
 
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -253,7 +255,7 @@ def main() -> None:
         torch.cuda.empty_cache()
     train_vram = torch.cuda.max_memory_allocated() / 2**20
     model.eval()
-    saved = ROOT / "checkpoints" / Path(args.out).name
+    saved = ROOT / "checkpoints" / dest.name
     model.save_pretrained(saved)
     torch.save({"bridge": bridge.state_dict(), "policy": policy.state_dict()}, saved / "bitwalk.pt")
 
@@ -308,6 +310,7 @@ def main() -> None:
         model.set_adapter(adapter)
         results[name] = measure(run, test, args.n_single)
         print(f"  {name}: {results[name]}", flush=True)
+        save(dest, {"args": vars(args), "results": results, "train_log": logs})
 
     begin, checked = time.perf_counter(), find(test)
     torch.cuda.synchronize()
@@ -331,11 +334,8 @@ def main() -> None:
         f"per adapter, seed {args.seed}.",
     ]
     print("\n" + "\n".join(lines))
-    out = Path(args.out) if Path(args.out).is_absolute() else ROOT / args.out
-    out.parent.mkdir(exist_ok=True)
-    out.with_suffix(".md").write_text("# Grid planning: BitWalk against the base model\n\n" + "\n".join(lines) + "\n")
     record = {"args": vars(args), "results": results, "search_solved": solved, "train_log": logs}
-    out.with_suffix(".json").write_text(json.dumps(record, indent=2))
+    save(dest, record, "# Grid planning: BitWalk against the base model\n\n" + "\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":

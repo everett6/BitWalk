@@ -28,7 +28,7 @@ class LatentBitWalkGRUProposer(nn.Module):
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Samples n walks: symbols (n, T), summed log-probs (n,) and mean step entropy in nats (n,).
 
-        ``forced`` (n, T) scores the given walks instead of sampling.
+        ``forced`` (n, T) scores the given walks instead of sampling; entries of -1 after a short walk are skipped.
         """
         device = self.head.weight.device
         h = torch.zeros(n, self.cell.hidden_size, device=device)
@@ -41,7 +41,9 @@ class LatentBitWalkGRUProposer(nn.Module):
             logp = self.head(h).log_softmax(-1)
             token = torch.multinomial(logp.detach().exp(), 1).squeeze(1) if forced is None else forced[:, t]
             symbols.append(token)
-            logps.append(logp.gather(1, token[:, None]).squeeze(1))
+            real = token >= 0
+            token = token.clamp(min=0)
+            logps.append(logp.gather(1, token[:, None]).squeeze(1) * real)
             entropies.append(-(logp.exp() * logp).sum(-1))
         return torch.stack(symbols, 1), torch.stack(logps, 1).sum(1), torch.stack(entropies, 1).mean(1)
 

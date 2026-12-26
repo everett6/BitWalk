@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+from torch.utils.checkpoint import checkpoint
 
 from .codec import RoPEBitWalkCodec
 
@@ -28,10 +29,16 @@ def splice_soft_token(embeds: Tensor, soft: Tensor, pos: int) -> Tensor:
     return torch.cat([embeds[:, :pos], soft.to(embeds.dtype), embeds[:, pos:]], 1)
 
 
+def _kl_sum(logits_p: Tensor, logits_q: Tensor) -> Tensor:
+    lp, lq = logits_p.float().log_softmax(-1), logits_q.float().log_softmax(-1)
+    return 0.5 * ((lp.exp() - lq.exp()) * (lp - lq)).sum()
+
+
 def symmetric_kl(logits_p: Tensor, logits_q: Tensor) -> Tensor:
     """Mean over rows of (KL(P||Q) + KL(Q||P)) / 2."""
-    lp, lq = logits_p.float().log_softmax(-1), logits_q.float().log_softmax(-1)
-    return 0.5 * ((lp.exp() - lq.exp()) * (lp - lq)).sum(-1).mean()
+    # Row chunks with recomputation: vocabulary-sized rows of long answers would not fit in 12 GB otherwise.
+    pairs = zip(logits_p.split(128), logits_q.split(128))
+    return sum(checkpoint(_kl_sum, p, q, use_reentrant=False) for p, q in pairs) / len(logits_p)
 
 
 def corrupt_paths(paths: Tensor) -> Tensor:

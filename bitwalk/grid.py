@@ -179,6 +179,7 @@ def search(
     furthest walks found so far and whose anti rows are the earliest failures. Returns (paths, solved).
     """
     b, per = len(p), budget // (generations + 1)
+    elite = min(elite, per)
     context = p.features().repeat_interleave(per, 0)
     paths = codec.pack_int64(policy(b * per, context)[0]).view(b, per)
     solved, progress = verify(p, codec.unpack_int64(paths))
@@ -206,7 +207,7 @@ def train_policy(p: Puzzles, steps: int = 3000, batch: int = 1024, hidden: int =
     """Fits the walk proposer by maximum likelihood on random shortest plans of the training puzzles."""
     policy = LatentBitWalkGRUProposer(HORIZON, hidden, 4 * CELLS).to(p.start.device)
     optimizer = torch.optim.AdamW(policy.parameters(), lr=lr)
-    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, lr, total_steps=steps, pct_start=0.1)
+    schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, lr, total_steps=steps, pct_start=0.100001)  # one warm-up step would divide by zero
     plans = torch.stack([shortest_plans(p, randomise=True) for _ in range(4)])
     for _ in range(steps):
         rows = torch.randint(len(p), (batch,), device=p.start.device)

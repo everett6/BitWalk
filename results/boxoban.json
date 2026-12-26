@@ -1,0 +1,293 @@
+{
+  "args": {
+    "model_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+    "steps": 6000,
+    "read_steps": 3000,
+    "files": 900,
+    "batch_size": 16,
+    "eval_batch": 64,
+    "budget": 32768,
+    "n_eval": 1000,
+    "n_best_of": 200,
+    "seed": 0,
+    "allow_download": false,
+    "eval_only": false,
+    "out": "results/boxoban"
+  },
+  "results": {
+    "Direct answer": {
+      "solved": 0.001,
+      "solved_fitting": 0.0017793594306049821,
+      "n": 1000,
+      "copied": null,
+      "tokens": 27.889,
+      "ms": 9.126290216008783
+    },
+    "Text chain of thought": {
+      "solved": 0.002,
+      "solved_fitting": 0.0035587188612099642,
+      "n": 1000,
+      "copied": null,
+      "tokens": 198.576,
+      "ms": 55.035539747004805
+    },
+    "Direct, best of 64 with checker": {
+      "solved": 0.01,
+      "solved_fitting": 0.018691588785046728,
+      "n": 200,
+      "copied": null,
+      "tokens": 1692.205,
+      "ms": 360.11663523506286
+    },
+    "Search, no LLM": {
+      "solved": 0.396,
+      "solved_fitting": 0.693950177935943,
+      "n": 1000,
+      "copied": null,
+      "tokens": 0,
+      "ms": 72.6691078969452
+    },
+    "Search + plan as text": {
+      "solved": 0.389,
+      "solved_fitting": 0.6814946619217082,
+      "n": 1000,
+      "copied": 1.0,
+      "tokens": 24.138817480719794,
+      "ms": 76.98820062494633
+    },
+    "BitWalk: search + 1 soft token": {
+      "solved": 0.227,
+      "solved_fitting": 0.39679715302491103,
+      "n": 1000,
+      "copied": 0.5115681233933161,
+      "tokens": 24.115681233933163,
+      "ms": 76.42809463494632
+    },
+    "BitWalk, released solution": {
+      "solved": 0.291,
+      "solved_fitting": 0.5177935943060499,
+      "n": 1000,
+      "copied": 0.5085066162570888,
+      "tokens": 24.773156899810964,
+      "ms": 4.993397125996125
+    },
+    "BitWalk, another level's plan": {
+      "solved": 0.0,
+      "solved_fitting": 0.0,
+      "n": 1000,
+      "copied": 0.5012853470437018,
+      "tokens": 24.082262210796916,
+      "ms": 3.7664504849963123
+    }
+  },
+  "train_log": {
+    "direct": [
+      {
+        "step": 600,
+        "loss": 1.4265,
+        "seconds": 91
+      },
+      {
+        "step": 1200,
+        "loss": 1.1399,
+        "seconds": 180
+      },
+      {
+        "step": 1800,
+        "loss": 1.0782,
+        "seconds": 269
+      },
+      {
+        "step": 2400,
+        "loss": 1.0343,
+        "seconds": 359
+      },
+      {
+        "step": 3000,
+        "loss": 0.9915,
+        "seconds": 448
+      },
+      {
+        "step": 3600,
+        "loss": 0.9548,
+        "seconds": 538
+      },
+      {
+        "step": 4200,
+        "loss": 0.9271,
+        "seconds": 627
+      },
+      {
+        "step": 4800,
+        "loss": 0.9017,
+        "seconds": 716
+      },
+      {
+        "step": 5400,
+        "loss": 0.8874,
+        "seconds": 806
+      },
+      {
+        "step": 6000,
+        "loss": 0.8819,
+        "seconds": 895
+      }
+    ],
+    "cot": [
+      {
+        "step": 600,
+        "loss": 0.3552,
+        "seconds": 235
+      },
+      {
+        "step": 1200,
+        "loss": 0.1757,
+        "seconds": 469
+      },
+      {
+        "step": 1800,
+        "loss": 0.1638,
+        "seconds": 704
+      },
+      {
+        "step": 2400,
+        "loss": 0.1562,
+        "seconds": 938
+      },
+      {
+        "step": 3000,
+        "loss": 0.1466,
+        "seconds": 1172
+      },
+      {
+        "step": 3600,
+        "loss": 0.1346,
+        "seconds": 1406
+      },
+      {
+        "step": 4200,
+        "loss": 0.1201,
+        "seconds": 1640
+      },
+      {
+        "step": 4800,
+        "loss": 0.1102,
+        "seconds": 1875
+      },
+      {
+        "step": 5400,
+        "loss": 0.1055,
+        "seconds": 2109
+      },
+      {
+        "step": 6000,
+        "loss": 0.1042,
+        "seconds": 2343
+      }
+    ],
+    "text": [
+      {
+        "step": 300,
+        "loss": 0.0803,
+        "seconds": 55
+      },
+      {
+        "step": 600,
+        "loss": 0.0009,
+        "seconds": 109
+      },
+      {
+        "step": 900,
+        "loss": 0.0,
+        "seconds": 164
+      },
+      {
+        "step": 1200,
+        "loss": 0.0,
+        "seconds": 219
+      },
+      {
+        "step": 1500,
+        "loss": 0.0,
+        "seconds": 274
+      },
+      {
+        "step": 1800,
+        "loss": 0.0,
+        "seconds": 328
+      },
+      {
+        "step": 2100,
+        "loss": 0.0001,
+        "seconds": 383
+      },
+      {
+        "step": 2400,
+        "loss": 0.0,
+        "seconds": 437
+      },
+      {
+        "step": 2700,
+        "loss": 0.0,
+        "seconds": 492
+      },
+      {
+        "step": 3000,
+        "loss": 0.0,
+        "seconds": 547
+      }
+    ],
+    "latent": [
+      {
+        "step": 300,
+        "loss": 1.3215,
+        "seconds": 97
+      },
+      {
+        "step": 600,
+        "loss": 0.7379,
+        "seconds": 193
+      },
+      {
+        "step": 900,
+        "loss": 0.491,
+        "seconds": 289
+      },
+      {
+        "step": 1200,
+        "loss": 0.3183,
+        "seconds": 386
+      },
+      {
+        "step": 1500,
+        "loss": 0.1992,
+        "seconds": 482
+      },
+      {
+        "step": 1800,
+        "loss": 0.105,
+        "seconds": 578
+      },
+      {
+        "step": 2100,
+        "loss": 0.0324,
+        "seconds": 674
+      },
+      {
+        "step": 2400,
+        "loss": -0.0117,
+        "seconds": 770
+      },
+      {
+        "step": 2700,
+        "loss": -0.042,
+        "seconds": 866
+      },
+      {
+        "step": 3000,
+        "loss": -0.0536,
+        "seconds": 962
+      }
+    ]
+  }
+}

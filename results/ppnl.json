@@ -1,0 +1,616 @@
+{
+  "args": {
+    "model_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+    "steps": 3000,
+    "policy_steps": 3000,
+    "batch_size": 16,
+    "eval_batch": 128,
+    "n_eval": 0,
+    "n_best_of": 200,
+    "seed": 0,
+    "allow_download": false,
+    "out": "results/ppnl",
+    "eval_only": true
+  },
+  "note": "Scores rebuilt from the run log, rounded to 3 decimals.",
+  "results": {
+    "Direct answer": {
+      "6x6, new maps": {
+        "success": 0.88,
+        "optimal": 0.879,
+        "exact": 0.841,
+        "feasible": 0.881,
+        "unreachable_acc": 0.0,
+        "n": 5023,
+        "tokens": 5.042,
+        "ms": 3.013
+      },
+      "5x5": {
+        "success": 0.872,
+        "optimal": 0.871,
+        "exact": 0.837,
+        "feasible": 0.873,
+        "unreachable_acc": 0.0,
+        "n": 3706,
+        "tokens": 4.4,
+        "ms": 2.605
+      },
+      "7x7": {
+        "success": 0.691,
+        "optimal": 0.69,
+        "exact": 0.653,
+        "feasible": 0.873,
+        "n": 3750,
+        "tokens": 5.461,
+        "ms": 2.915,
+        "unreachable_acc": null
+      },
+      "6x6, 6-11 obstacles": {
+        "success": 0.637,
+        "optimal": 0.635,
+        "exact": 0.603,
+        "feasible": 0.638,
+        "unreachable_acc": 0.0,
+        "n": 3964,
+        "tokens": 5.186,
+        "ms": 3.718
+      }
+    },
+    "Text chain of thought": {
+      "6x6, new maps": {
+        "success": 0.919,
+        "optimal": 0.915,
+        "exact": 0.886,
+        "feasible": 0.92,
+        "unreachable_acc": 0.0,
+        "n": 5023,
+        "tokens": 35.492,
+        "ms": 20.317
+      },
+      "5x5": {
+        "success": 0.916,
+        "optimal": 0.91,
+        "exact": 0.882,
+        "feasible": 0.916,
+        "unreachable_acc": 0.0,
+        "n": 3706,
+        "tokens": 31.574,
+        "ms": 25.735
+      },
+      "7x7": {
+        "success": 0.898,
+        "optimal": 0.892,
+        "exact": 0.84,
+        "feasible": 0.902,
+        "n": 3750,
+        "tokens": 41.295,
+        "ms": 32.774,
+        "unreachable_acc": null
+      },
+      "6x6, 6-11 obstacles": {
+        "success": 0.705,
+        "optimal": 0.7,
+        "exact": 0.664,
+        "feasible": 0.705,
+        "unreachable_acc": 0.0,
+        "n": 3964,
+        "tokens": 43.433,
+        "ms": 44.743
+      }
+    },
+    "Search, no LLM": {
+      "6x6, new maps": {
+        "success": 0.996,
+        "optimal": 0.996,
+        "exact": 0.538,
+        "feasible": 0.996,
+        "unreachable_acc": 1.0,
+        "n": 5023,
+        "tokens": 0.0,
+        "ms": 2.724
+      },
+      "5x5": {
+        "success": 0.994,
+        "optimal": 0.993,
+        "exact": 0.644,
+        "feasible": 0.994,
+        "unreachable_acc": 1.0,
+        "n": 3706,
+        "tokens": 0.0,
+        "ms": 2.508
+      },
+      "7x7": {
+        "success": 1.0,
+        "optimal": 0.999,
+        "exact": 0.429,
+        "feasible": 1.0,
+        "n": 3750,
+        "tokens": 0.0,
+        "ms": 2.548,
+        "unreachable_acc": null
+      },
+      "6x6, 6-11 obstacles": {
+        "success": 0.961,
+        "optimal": 0.957,
+        "exact": 0.605,
+        "feasible": 0.961,
+        "unreachable_acc": 1.0,
+        "n": 3964,
+        "tokens": 0.0,
+        "ms": 2.666
+      }
+    },
+    "Search + plan as text": {
+      "6x6, new maps": {
+        "success": 0.996,
+        "optimal": 0.996,
+        "exact": 0.538,
+        "feasible": 0.996,
+        "unreachable_acc": 1.0,
+        "n": 5023,
+        "tokens": 5.073,
+        "ms": 5.821
+      },
+      "5x5": {
+        "success": 0.994,
+        "optimal": 0.993,
+        "exact": 0.644,
+        "feasible": 0.994,
+        "unreachable_acc": 1.0,
+        "n": 3706,
+        "tokens": 4.403,
+        "ms": 5.351
+      },
+      "7x7": {
+        "success": 1.0,
+        "optimal": 0.999,
+        "exact": 0.429,
+        "feasible": 1.0,
+        "n": 3750,
+        "tokens": 5.752,
+        "ms": 6.022,
+        "unreachable_acc": null
+      },
+      "6x6, 6-11 obstacles": {
+        "success": 0.961,
+        "optimal": 0.957,
+        "exact": 0.605,
+        "feasible": 0.961,
+        "unreachable_acc": 1.0,
+        "n": 3964,
+        "tokens": 4.619,
+        "ms": 6.798
+      }
+    },
+    "BitWalk: search + 1 soft token": {
+      "6x6, new maps": {
+        "success": 0.993,
+        "optimal": 0.993,
+        "exact": 0.538,
+        "feasible": 0.994,
+        "unreachable_acc": 1.0,
+        "n": 5023,
+        "tokens": 5.106,
+        "ms": 5.484
+      },
+      "5x5": {
+        "success": 0.992,
+        "optimal": 0.992,
+        "exact": 0.643,
+        "feasible": 0.993,
+        "unreachable_acc": 1.0,
+        "n": 3706,
+        "tokens": 4.487,
+        "ms": 5.068
+      },
+      "7x7": {
+        "success": 0.975,
+        "optimal": 0.975,
+        "exact": 0.428,
+        "feasible": 0.996,
+        "n": 3750,
+        "tokens": 5.732,
+        "ms": 5.648,
+        "unreachable_acc": null
+      },
+      "6x6, 6-11 obstacles": {
+        "success": 0.949,
+        "optimal": 0.948,
+        "exact": 0.601,
+        "feasible": 0.953,
+        "unreachable_acc": 1.0,
+        "n": 3964,
+        "tokens": 5.372,
+        "ms": 6.471
+      }
+    },
+    "BitWalk, benchmark's own plan": {
+      "6x6, new maps": {
+        "success": 0.995,
+        "optimal": 0.995,
+        "exact": 0.995,
+        "feasible": 0.997,
+        "n": 5023,
+        "tokens": 5.118,
+        "ms": 2.875,
+        "unreachable_acc": null
+      },
+      "5x5": {
+        "success": 0.996,
+        "optimal": 0.996,
+        "exact": 0.996,
+        "feasible": 0.998,
+        "n": 3706,
+        "tokens": 4.494,
+        "ms": 2.63,
+        "unreachable_acc": null
+      },
+      "7x7": {
+        "success": 0.979,
+        "optimal": 0.979,
+        "exact": 0.976,
+        "feasible": 0.992,
+        "n": 3750,
+        "tokens": 5.742,
+        "ms": 3.079,
+        "unreachable_acc": null
+      },
+      "6x6, 6-11 obstacles": {
+        "success": 0.966,
+        "optimal": 0.966,
+        "exact": 0.964,
+        "feasible": 0.979,
+        "n": 3964,
+        "tokens": 5.437,
+        "ms": 3.841,
+        "unreachable_acc": null
+      }
+    },
+    "BitWalk, another puzzle's plan": {
+      "6x6, new maps": {
+        "success": 0.011,
+        "optimal": 0.01,
+        "exact": 0.009,
+        "feasible": 0.325,
+        "n": 5023,
+        "tokens": 5.116,
+        "ms": 2.896,
+        "unreachable_acc": null
+      },
+      "5x5": {
+        "success": 0.017,
+        "optimal": 0.017,
+        "exact": 0.015,
+        "feasible": 0.326,
+        "n": 3706,
+        "tokens": 4.495,
+        "ms": 2.639,
+        "unreachable_acc": null
+      },
+      "7x7": {
+        "success": 0.009,
+        "optimal": 0.009,
+        "exact": 0.007,
+        "feasible": 0.363,
+        "n": 3750,
+        "tokens": 5.741,
+        "ms": 3.088,
+        "unreachable_acc": null
+      },
+      "6x6, 6-11 obstacles": {
+        "success": 0.008,
+        "optimal": 0.008,
+        "exact": 0.007,
+        "feasible": 0.207,
+        "n": 3964,
+        "tokens": 5.443,
+        "ms": 3.88,
+        "unreachable_acc": null
+      }
+    },
+    "Direct, best of 64 with checker": {
+      "6x6, new maps": {
+        "success": 0.98,
+        "optimal": 0.97,
+        "exact": 0.875,
+        "feasible": 0.98,
+        "n": 200,
+        "tokens": 321.03,
+        "ms": 171.461,
+        "unreachable_acc": null
+      },
+      "5x5": {
+        "success": 0.97,
+        "optimal": 0.97,
+        "exact": 0.9,
+        "feasible": 0.975,
+        "n": 200,
+        "tokens": 291.43,
+        "ms": 170.786,
+        "unreachable_acc": null
+      },
+      "7x7": {
+        "success": 0.79,
+        "optimal": 0.78,
+        "exact": 0.7,
+        "feasible": 0.935,
+        "n": 200,
+        "tokens": 360.965,
+        "ms": 180.292,
+        "unreachable_acc": null
+      },
+      "6x6, 6-11 obstacles": {
+        "success": 0.87,
+        "optimal": 0.855,
+        "exact": 0.725,
+        "feasible": 0.87,
+        "n": 200,
+        "tokens": 314.295,
+        "ms": 220.843,
+        "unreachable_acc": null
+      }
+    }
+  },
+  "train_log": {
+    "proposer": [
+      {
+        "step": 300,
+        "loss": 6.1564,
+        "seconds": 7
+      },
+      {
+        "step": 600,
+        "loss": 3.5148,
+        "seconds": 12
+      },
+      {
+        "step": 900,
+        "loss": 2.7692,
+        "seconds": 18
+      },
+      {
+        "step": 1200,
+        "loss": 2.0691,
+        "seconds": 24
+      },
+      {
+        "step": 1500,
+        "loss": 1.7381,
+        "seconds": 29
+      },
+      {
+        "step": 1800,
+        "loss": 1.6613,
+        "seconds": 35
+      },
+      {
+        "step": 2100,
+        "loss": 1.6323,
+        "seconds": 41
+      },
+      {
+        "step": 2400,
+        "loss": 1.6193,
+        "seconds": 46
+      },
+      {
+        "step": 2700,
+        "loss": 1.6189,
+        "seconds": 52
+      },
+      {
+        "step": 3000,
+        "loss": 1.6103,
+        "seconds": 58
+      }
+    ],
+    "direct": [
+      {
+        "step": 300,
+        "loss": 1.6677,
+        "seconds": 23
+      },
+      {
+        "step": 600,
+        "loss": 0.3835,
+        "seconds": 45
+      },
+      {
+        "step": 900,
+        "loss": 0.307,
+        "seconds": 67
+      },
+      {
+        "step": 1200,
+        "loss": 0.245,
+        "seconds": 89
+      },
+      {
+        "step": 1500,
+        "loss": 0.2049,
+        "seconds": 112
+      },
+      {
+        "step": 1800,
+        "loss": 0.1832,
+        "seconds": 133
+      },
+      {
+        "step": 2100,
+        "loss": 0.154,
+        "seconds": 156
+      },
+      {
+        "step": 2400,
+        "loss": 0.1343,
+        "seconds": 191
+      },
+      {
+        "step": 2700,
+        "loss": 0.127,
+        "seconds": 221
+      },
+      {
+        "step": 3000,
+        "loss": 0.1203,
+        "seconds": 247
+      }
+    ],
+    "cot": [
+      {
+        "step": 300,
+        "loss": 0.4776,
+        "seconds": 39
+      },
+      {
+        "step": 600,
+        "loss": 0.039,
+        "seconds": 79
+      },
+      {
+        "step": 900,
+        "loss": 0.0301,
+        "seconds": 118
+      },
+      {
+        "step": 1200,
+        "loss": 0.0246,
+        "seconds": 157
+      },
+      {
+        "step": 1500,
+        "loss": 0.0208,
+        "seconds": 196
+      },
+      {
+        "step": 1800,
+        "loss": 0.0169,
+        "seconds": 235
+      },
+      {
+        "step": 2100,
+        "loss": 0.0138,
+        "seconds": 274
+      },
+      {
+        "step": 2400,
+        "loss": 0.0116,
+        "seconds": 314
+      },
+      {
+        "step": 2700,
+        "loss": 0.0106,
+        "seconds": 353
+      },
+      {
+        "step": 3000,
+        "loss": 0.011,
+        "seconds": 392
+      }
+    ],
+    "text": [
+      {
+        "step": 300,
+        "loss": 0.3986,
+        "seconds": 24
+      },
+      {
+        "step": 600,
+        "loss": 0.0021,
+        "seconds": 48
+      },
+      {
+        "step": 900,
+        "loss": 0.0,
+        "seconds": 72
+      },
+      {
+        "step": 1200,
+        "loss": 0.0,
+        "seconds": 96
+      },
+      {
+        "step": 1500,
+        "loss": 0.0,
+        "seconds": 121
+      },
+      {
+        "step": 1800,
+        "loss": 0.0,
+        "seconds": 145
+      },
+      {
+        "step": 2100,
+        "loss": 0.0,
+        "seconds": 168
+      },
+      {
+        "step": 2400,
+        "loss": 0.0,
+        "seconds": 192
+      },
+      {
+        "step": 2700,
+        "loss": 0.0,
+        "seconds": 216
+      },
+      {
+        "step": 3000,
+        "loss": 0.0,
+        "seconds": 240
+      }
+    ],
+    "latent": [
+      {
+        "step": 300,
+        "loss": 0.8284,
+        "seconds": 42
+      },
+      {
+        "step": 600,
+        "loss": -0.0588,
+        "seconds": 83
+      },
+      {
+        "step": 900,
+        "loss": -0.1295,
+        "seconds": 124
+      },
+      {
+        "step": 1200,
+        "loss": -0.1511,
+        "seconds": 166
+      },
+      {
+        "step": 1500,
+        "loss": -0.1699,
+        "seconds": 206
+      },
+      {
+        "step": 1800,
+        "loss": -0.1839,
+        "seconds": 247
+      },
+      {
+        "step": 2100,
+        "loss": -0.1916,
+        "seconds": 288
+      },
+      {
+        "step": 2400,
+        "loss": -0.1935,
+        "seconds": 330
+      },
+      {
+        "step": 2700,
+        "loss": -0.1941,
+        "seconds": 371
+      },
+      {
+        "step": 3000,
+        "loss": -0.1955,
+        "seconds": 411
+      }
+    ]
+  }
+}

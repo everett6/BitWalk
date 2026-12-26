@@ -1,0 +1,105 @@
+{
+  "args": {
+    "files": 900,
+    "steps": 4000,
+    "n_eval": 1000,
+    "budgets": [
+      2048,
+      32768
+    ],
+    "seed": 0,
+    "eval_only": true,
+    "out": "results/boxoban_search"
+  },
+  "results": {
+    "Random moves + evolution, 2,048 walks": {
+      "solved": 0.016,
+      "solved_fitting": 0.028469750889679714,
+      "solved_outside_fitting": 0,
+      "ms": 1.8555160370306112
+    },
+    "Trained proposer, samples only, 2,048 walks": {
+      "solved": 0.225,
+      "solved_fitting": 0.398576512455516,
+      "solved_outside_fitting": 1,
+      "ms": 18.917559407032968
+    },
+    "Trained proposer + evolution, 2,048 walks": {
+      "solved": 0.18,
+      "solved_fitting": 0.3185053380782918,
+      "solved_outside_fitting": 1,
+      "ms": 4.609307736012852
+    },
+    "Random moves + evolution, 32,768 walks": {
+      "solved": 0.105,
+      "solved_fitting": 0.18505338078291814,
+      "solved_outside_fitting": 1,
+      "ms": 17.71008513495326
+    },
+    "Trained proposer, samples only, 32,768 walks": {
+      "solved": 0.396,
+      "solved_fitting": 0.6850533807829181,
+      "solved_outside_fitting": 11,
+      "ms": 297.1930918310172
+    },
+    "Trained proposer + evolution, 32,768 walks": {
+      "solved": 0.4,
+      "solved_fitting": 0.699288256227758,
+      "solved_outside_fitting": 7,
+      "ms": 75.07984838587436
+    }
+  },
+  "n_train": 525185,
+  "train_log": [
+    {
+      "step": 400,
+      "loss": 1.0798,
+      "seconds": 21
+    },
+    {
+      "step": 800,
+      "loss": 0.8287,
+      "seconds": 43
+    },
+    {
+      "step": 1200,
+      "loss": 0.7287,
+      "seconds": 64
+    },
+    {
+      "step": 1600,
+      "loss": 0.6636,
+      "seconds": 85
+    },
+    {
+      "step": 2000,
+      "loss": 0.6169,
+      "seconds": 105
+    },
+    {
+      "step": 2400,
+      "loss": 0.5807,
+      "seconds": 126
+    },
+    {
+      "step": 2800,
+      "loss": 0.5548,
+      "seconds": 146
+    },
+    {
+      "step": 3200,
+      "loss": 0.5364,
+      "seconds": 167
+    },
+    {
+      "step": 3600,
+      "loss": 0.5259,
+      "seconds": 187
+    },
+    {
+      "step": 4000,
+      "loss": 0.5217,
+      "seconds": 208
+    }
+  ]
+}
