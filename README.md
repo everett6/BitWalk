@@ -43,6 +43,24 @@ The LLM reads the plan from the soft token without loss. The first three arms ne
 design. Text is equally accurate, equally fast here, and trained in far fewer steps (about 150 against about 1,000).
 The measured gain is 11 fewer prompt tokens, not better reasoning.
 
+**Planning without a given route** (`results/reasoning_vs_baseline.md`). 8x8 obstacle grids, 16 moves, 512 unseen
+puzzles, one seed. Run it with `scripts/bench_reasoning_vs_baseline.py` (~45 min).
+
+| Arm | Pass@1 | Output tokens | ms/puzzle, batch 1 |
+|---|---:|---:|---:|
+| Base, direct answer | 3.5% | 17 | 237 |
+| Base + text chain-of-thought | 35.5% | 142 | 1858 |
+| BitWalk: search + soft token | 97.3% | 17 | 273 |
+| BitWalk, oracle plan | 99.6% | 17 | 262 |
+| Control: same search, no LLM | 97.1% | 0 | 5 |
+| Control: same search, plan as text | 96.7% | 17 | 226 |
+| Control: direct + rule checker, best of 64 | 44.3% | 1088 | 458 |
+| Control: plain BFS | 100% | 0 | 0.1 |
+
+An LLM with this search tool is far more accurate than the same LLM without it, and 6.8x faster than chain-of-thought.
+The controls show that the gain comes from the search and its rule checker: the soft token matches a text plan and does
+not beat it. This is not evidence that the LLM reasons better.
+
 ## Not shown yet
 
 The hypernetwork, recurrent context, swarm, GRPO and engram modules have unit tests on small inputs only. Nothing here

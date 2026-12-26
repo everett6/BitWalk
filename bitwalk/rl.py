@@ -23,18 +23,23 @@ class LatentBitWalkGRUProposer(nn.Module):
         self.head = nn.Linear(hidden, 4)
         self.context = nn.Linear(d_context, hidden) if d_context else None
 
-    def forward(self, n: int, context: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
-        """Samples n walks: symbols (n, T), summed log-probs (n,) and mean step entropy in nats (n,)."""
+    def forward(
+        self, n: int, context: Tensor | None = None, forced: Tensor | None = None
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Samples n walks: symbols (n, T), summed log-probs (n,) and mean step entropy in nats (n,).
+
+        ``forced`` (n, T) scores the given walks instead of sampling.
+        """
         device = self.head.weight.device
         h = torch.zeros(n, self.cell.hidden_size, device=device)
         if self.context is not None and context is not None:
             h = torch.tanh(self.context(context.float())).expand(n, -1)
         token = torch.full((n,), 4, device=device)
         symbols, logps, entropies = [], [], []
-        for _ in range(self.steps):
+        for t in range(self.steps):
             h = self.cell(self.embed(token), h)
             logp = self.head(h).log_softmax(-1)
-            token = torch.multinomial(logp.detach().exp(), 1).squeeze(1)
+            token = torch.multinomial(logp.detach().exp(), 1).squeeze(1) if forced is None else forced[:, t]
             symbols.append(token)
             logps.append(logp.gather(1, token[:, None]).squeeze(1))
             entropies.append(-(logp.exp() * logp).sum(-1))

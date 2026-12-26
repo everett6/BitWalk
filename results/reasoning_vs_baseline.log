@@ -1,0 +1,64 @@
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]Loading weights: 100%|██████████| 290/290 [00:00<00:00, 18800.11it/s]
+  architect: nll 7.12 in 41s
+  direct: {'step': 300, 'ce': 0.793, 'seconds': 36}
+  direct: {'step': 600, 'ce': 0.7048, 'seconds': 72}
+  direct: {'step': 900, 'ce': 0.6218, 'seconds': 107}
+  direct: {'step': 1200, 'ce': 0.5176, 'seconds': 143}
+  direct: {'step': 1500, 'ce': 0.5231, 'seconds': 178}
+  direct: {'step': 1800, 'ce': 0.4319, 'seconds': 214}
+  direct: {'step': 2100, 'ce': 0.4462, 'seconds': 249}
+  direct: {'step': 2400, 'ce': 0.4712, 'seconds': 285}
+  direct: {'step': 2700, 'ce': 0.5679, 'seconds': 320}
+  direct: {'step': 3000, 'ce': 0.4999, 'seconds': 356}
+  cot: {'step': 300, 'ce': 0.095, 'seconds': 77}
+  cot: {'step': 600, 'ce': 0.0754, 'seconds': 154}
+  cot: {'step': 900, 'ce': 0.0596, 'seconds': 232}
+  cot: {'step': 1200, 'ce': 0.0637, 'seconds': 311}
+  cot: {'step': 1500, 'ce': 0.0433, 'seconds': 390}
+  cot: {'step': 1800, 'ce': 0.0327, 'seconds': 468}
+  cot: {'step': 2100, 'ce': 0.0318, 'seconds': 547}
+  cot: {'step': 2400, 'ce': 0.0343, 'seconds': 625}
+  cot: {'step': 2700, 'ce': 0.0324, 'seconds': 702}
+  cot: {'step': 3000, 'ce': 0.0279, 'seconds': 780}
+  latent: {'step': 300, 'ce': 0.4708, 'seconds': 79}
+  latent: {'step': 600, 'ce': 0.3812, 'seconds': 157}
+  latent: {'step': 900, 'ce': 0.0996, 'seconds': 234}
+  latent: {'step': 1200, 'ce': 0.0682, 'seconds': 311}
+  latent: {'step': 1500, 'ce': 0.0717, 'seconds': 389}
+  latent: {'step': 1800, 'ce': 0.0139, 'seconds': 468}
+  latent: {'step': 2100, 'ce': 0.006, 'seconds': 546}
+  latent: {'step': 2400, 'ce': 0.0019, 'seconds': 624}
+  latent: {'step': 2700, 'ce': 0.0014, 'seconds': 702}
+  latent: {'step': 3000, 'ce': 0.001, 'seconds': 781}
+  text: {'step': 300, 'ce': 0.0001, 'seconds': 41}
+  text: {'step': 600, 'ce': 0.0, 'seconds': 82}
+  text: {'step': 900, 'ce': 0.0, 'seconds': 123}
+  text: {'step': 1200, 'ce': 0.0, 'seconds': 164}
+  text: {'step': 1500, 'ce': 0.0, 'seconds': 206}
+  text: {'step': 1800, 'ce': 0.0, 'seconds': 247}
+  text: {'step': 2100, 'ce': 0.0, 'seconds': 289}
+  text: {'step': 2400, 'ce': 0.0, 'seconds': 331}
+  text: {'step': 2700, 'ce': 0.0, 'seconds': 373}
+  text: {'step': 3000, 'ce': 0.0, 'seconds': 416}
+  1. Base, direct answer: {'pass': 0.03515625, 'tokens': 17.0, 'ms_batch1': 237.4322189373288, 'ms_batch32': 10.24470444919956, 'vram_mb': 1264.58642578125, 'sample': 'DDDDLLLLUUUUURUD'}
+  2. Base + text CoT: {'pass': 0.35546875, 'tokens': 141.923828125, 'ms_batch1': 1857.5970446253223, 'ms_batch32': 124.08969771875178, 'vram_mb': 1266.42236328125, 'sample': 'DDDLLDLLRRUUUUUL'}
+  3. BitWalk: search + soft token: {'pass': 0.97265625, 'tokens': 17.0, 'ms_batch1': 273.0604338747753, 'ms_batch32': 15.933697185523954, 'vram_mb': 1419.84033203125, 'sample': 'DLDLDDLLRRUUUUUL'}
+  4. BitWalk oracle plan: {'pass': 0.99609375, 'tokens': 17.0, 'ms_batch1': 261.96458981223714, 'ms_batch32': 10.957590064464284, 'vram_mb': 1266.5869140625, 'sample': 'DDDLLDLLRRUUUUUL'}
+  A. Same search, no LLM: {'pass': 0.970703125, 'tokens': 0.0, 'ms_batch1': 5.408844218550257, 'ms_batch32': 4.467114148468454, 'vram_mb': 1419.84033203125, 'sample': 'DLDDLDLLRRUUUUUL'}
+  B. Same search, plan as text: {'pass': 0.966796875, 'tokens': 17.0, 'ms_batch1': 226.06575818679175, 'ms_batch32': 15.957088986311874, 'vram_mb': 1419.84033203125, 'sample': 'DDLDLDLLRRUUUUUL'}
+  C. Arm 1 + checker, best of 64: {'pass': 0.443359375, 'tokens': 1088.07421875, 'ms_batch1': 458.2614264372751, 'ms_batch32': 275.7581343574458, 'vram_mb': 4491.5830078125, 'sample': 'DDDLLDLLUDLLUURU'}
+  D. Plain BFS on CPU, no learning: {'pass': 1.0, 'tokens': 0.0, 'ms_batch1': 0.06943443770524027, 'ms_batch32': 0.0595228027293615, 'vram_mb': 1045.97412109375, 'sample': 'DDDLLDLLRRUUUUUL'}
+
+| Arm | Pass@1 | Avg output tokens | ms/puzzle, batch 1 | ms/puzzle, batch 32 | Peak VRAM (MB) |
+|---|---:|---:|---:|---:|---:|
+| 1. Base, direct answer | 3.5% | 17.0 | 237.4 | 10.24 | 1265 |
+| 2. Base + text CoT | 35.5% | 141.9 | 1857.6 | 124.09 | 1266 |
+| 3. BitWalk: search + soft token | 97.3% | 17.0 | 273.1 | 15.93 | 1420 |
+| 4. BitWalk oracle plan | 99.6% | 17.0 | 262.0 | 10.96 | 1267 |
+| A. Same search, no LLM | 97.1% | 0.0 | 5.4 | 4.47 | 1420 |
+| B. Same search, plan as text | 96.7% | 17.0 | 226.1 | 15.96 | 1420 |
+| C. Arm 1 + checker, best of 64 | 44.3% | 1088.1 | 458.3 | 275.76 | 4492 |
+| D. Plain BFS on CPU, no learning | 100.0% | 0.0 | 0.1 | 0.06 | 1046 |
+
+Search alone solves 97.9% of puzzles (4.20 ms/puzzle when batched over all of them). Peak training VRAM: 9291 MB.
+512 unseen puzzles, 64000 training puzzles, 3000 steps x batch 16 per adapter, seed 0.

@@ -1,0 +1,300 @@
+{
+  "args": {
+    "model_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+    "n_train": 64000,
+    "n_eval": 512,
+    "steps": 3000,
+    "policy_steps": 3000,
+    "batch_size": 16,
+    "budget": 2048,
+    "best_of": 64,
+    "n_single": 32,
+    "lr": 0.0002,
+    "bridge_lr": 0.001,
+    "lambda_kl": 0.1,
+    "seed": 0,
+    "allow_download": false,
+    "out": "results/reasoning_vs_baseline"
+  },
+  "results": {
+    "1. Base, direct answer": {
+      "pass": 0.03515625,
+      "tokens": 17.0,
+      "ms_batch1": 237.4322189373288,
+      "ms_batch32": 10.24470444919956,
+      "vram_mb": 1264.58642578125,
+      "sample": "DDDDLLLLUUUUURUD"
+    },
+    "2. Base + text CoT": {
+      "pass": 0.35546875,
+      "tokens": 141.923828125,
+      "ms_batch1": 1857.5970446253223,
+      "ms_batch32": 124.08969771875178,
+      "vram_mb": 1266.42236328125,
+      "sample": "DDDLLDLLRRUUUUUL"
+    },
+    "3. BitWalk: search + soft token": {
+      "pass": 0.97265625,
+      "tokens": 17.0,
+      "ms_batch1": 273.0604338747753,
+      "ms_batch32": 15.933697185523954,
+      "vram_mb": 1419.84033203125,
+      "sample": "DLDLDDLLRRUUUUUL"
+    },
+    "4. BitWalk oracle plan": {
+      "pass": 0.99609375,
+      "tokens": 17.0,
+      "ms_batch1": 261.96458981223714,
+      "ms_batch32": 10.957590064464284,
+      "vram_mb": 1266.5869140625,
+      "sample": "DDDLLDLLRRUUUUUL"
+    },
+    "A. Same search, no LLM": {
+      "pass": 0.970703125,
+      "tokens": 0.0,
+      "ms_batch1": 5.408844218550257,
+      "ms_batch32": 4.467114148468454,
+      "vram_mb": 1419.84033203125,
+      "sample": "DLDDLDLLRRUUUUUL"
+    },
+    "B. Same search, plan as text": {
+      "pass": 0.966796875,
+      "tokens": 17.0,
+      "ms_batch1": 226.06575818679175,
+      "ms_batch32": 15.957088986311874,
+      "vram_mb": 1419.84033203125,
+      "sample": "DDLDLDLLRRUUUUUL"
+    },
+    "C. Arm 1 + checker, best of 64": {
+      "pass": 0.443359375,
+      "tokens": 1088.07421875,
+      "ms_batch1": 458.2614264372751,
+      "ms_batch32": 275.7581343574458,
+      "vram_mb": 4491.5830078125,
+      "sample": "DDDLLDLLUDLLUURU"
+    },
+    "D. Plain BFS on CPU, no learning": {
+      "pass": 1.0,
+      "tokens": 0.0,
+      "ms_batch1": 0.06943443770524027,
+      "ms_batch32": 0.0595228027293615,
+      "vram_mb": 1045.97412109375,
+      "sample": "DDDLLDLLRRUUUUUL"
+    }
+  },
+  "search_solved": 0.978515625,
+  "train_log": {
+    "architect": {
+      "nll": 7.120542526245117,
+      "seconds": 41
+    },
+    "direct": [
+      {
+        "step": 300,
+        "ce": 0.793,
+        "seconds": 36
+      },
+      {
+        "step": 600,
+        "ce": 0.7048,
+        "seconds": 72
+      },
+      {
+        "step": 900,
+        "ce": 0.6218,
+        "seconds": 107
+      },
+      {
+        "step": 1200,
+        "ce": 0.5176,
+        "seconds": 143
+      },
+      {
+        "step": 1500,
+        "ce": 0.5231,
+        "seconds": 178
+      },
+      {
+        "step": 1800,
+        "ce": 0.4319,
+        "seconds": 214
+      },
+      {
+        "step": 2100,
+        "ce": 0.4462,
+        "seconds": 249
+      },
+      {
+        "step": 2400,
+        "ce": 0.4712,
+        "seconds": 285
+      },
+      {
+        "step": 2700,
+        "ce": 0.5679,
+        "seconds": 320
+      },
+      {
+        "step": 3000,
+        "ce": 0.4999,
+        "seconds": 356
+      }
+    ],
+    "cot": [
+      {
+        "step": 300,
+        "ce": 0.095,
+        "seconds": 77
+      },
+      {
+        "step": 600,
+        "ce": 0.0754,
+        "seconds": 154
+      },
+      {
+        "step": 900,
+        "ce": 0.0596,
+        "seconds": 232
+      },
+      {
+        "step": 1200,
+        "ce": 0.0637,
+        "seconds": 311
+      },
+      {
+        "step": 1500,
+        "ce": 0.0433,
+        "seconds": 390
+      },
+      {
+        "step": 1800,
+        "ce": 0.0327,
+        "seconds": 468
+      },
+      {
+        "step": 2100,
+        "ce": 0.0318,
+        "seconds": 547
+      },
+      {
+        "step": 2400,
+        "ce": 0.0343,
+        "seconds": 625
+      },
+      {
+        "step": 2700,
+        "ce": 0.0324,
+        "seconds": 702
+      },
+      {
+        "step": 3000,
+        "ce": 0.0279,
+        "seconds": 780
+      }
+    ],
+    "latent": [
+      {
+        "step": 300,
+        "ce": 0.4708,
+        "seconds": 79
+      },
+      {
+        "step": 600,
+        "ce": 0.3812,
+        "seconds": 157
+      },
+      {
+        "step": 900,
+        "ce": 0.0996,
+        "seconds": 234
+      },
+      {
+        "step": 1200,
+        "ce": 0.0682,
+        "seconds": 311
+      },
+      {
+        "step": 1500,
+        "ce": 0.0717,
+        "seconds": 389
+      },
+      {
+        "step": 1800,
+        "ce": 0.0139,
+        "seconds": 468
+      },
+      {
+        "step": 2100,
+        "ce": 0.006,
+        "seconds": 546
+      },
+      {
+        "step": 2400,
+        "ce": 0.0019,
+        "seconds": 624
+      },
+      {
+        "step": 2700,
+        "ce": 0.0014,
+        "seconds": 702
+      },
+      {
+        "step": 3000,
+        "ce": 0.001,
+        "seconds": 781
+      }
+    ],
+    "text": [
+      {
+        "step": 300,
+        "ce": 0.0001,
+        "seconds": 41
+      },
+      {
+        "step": 600,
+        "ce": 0.0,
+        "seconds": 82
+      },
+      {
+        "step": 900,
+        "ce": 0.0,
+        "seconds": 123
+      },
+      {
+        "step": 1200,
+        "ce": 0.0,
+        "seconds": 164
+      },
+      {
+        "step": 1500,
+        "ce": 0.0,
+        "seconds": 206
+      },
+      {
+        "step": 1800,
+        "ce": 0.0,
+        "seconds": 247
+      },
+      {
+        "step": 2100,
+        "ce": 0.0,
+        "seconds": 289
+      },
+      {
+        "step": 2400,
+        "ce": 0.0,
+        "seconds": 331
+      },
+      {
+        "step": 2700,
+        "ce": 0.0,
+        "seconds": 373
+      },
+      {
+        "step": 3000,
+        "ce": 0.0,
+        "seconds": 416
+      }
+    ]
+  }
+}
