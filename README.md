@@ -47,3 +47,7 @@ The measured gain is 11 fewer prompt tokens, not better reasoning.
 
 The hypernetwork, recurrent context, swarm, GRPO and engram modules have unit tests on small inputs only. Nothing here
 measures them inside a real LLM, on long contexts, or on real code or kernel tasks.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
