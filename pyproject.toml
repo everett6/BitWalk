@@ -1,0 +1,6 @@
+[tool.pytest.ini_options]
+pythonpath = ["."]
+filterwarnings = ["ignore:The pynvml package:FutureWarning"]
+
+[tool.ruff]
+line-length = 120
