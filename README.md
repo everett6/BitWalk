@@ -199,8 +199,33 @@ A second test (`results/latent_reasoning.md`) follows a chain through a shuffled
 12 steps: written 100.0%, free vectors 72.3%, the same schedule with no thinking at all 71.2%, pause tokens 70.3%, BitWalk
 thoughts 70.1%, direct answer 48.1%. Again the hidden thoughts add nothing.
 
+**Training that forces the model to use its thoughts** (`--must_use`). Two things change. Once thinking starts, the question
+is hidden from every later token, so only the thoughts can carry it; the map stays visible. And a written step is only taken
+away once the current stage is learned (loss below 0.1). Same chain test, 3,000 steps, a quarter of the learning rate:
+
+| Arm (`results/latent_reasoning_must_use.md`, `..._seed1.md`) | Mean, 1-12 steps | 16 steps, never trained | With another question's thoughts |
+|---|---:|---:|---:|
+| Hidden thoughts, free vectors | 100.0% / 100.0% | 100% / 100% | 6.0% / 4.9% |
+| Hidden thoughts, one BitWalk `int64` each | 100.0% / 100.0% | 100% / 100% | 6.0% / 4.9% |
+| No thinking, written steps taken away | 41.2% / 40.8% | 0% / 0% | |
+
+Two seeds, 256 unseen maps per length; guessing gives 5%. The model now uses its thoughts: with another question's thoughts
+it falls to guessing. Both kinds of thought beat the best no-thinking score of any run (71.2%, above). An `int64` thought
+does as well as a free vector of 256 numbers, not better. Limits: this is one simple made-up task, the script gives the model one
+thought per step, and written thinking also scores 100%. Several things changed at once, so these runs do not show which one matters.
+
+Three failures came first. With a fixed schedule and noisy `int64` choices every hidden-thought arm stayed at guessing
+(`results/latent_reasoning_must_use_first_try.md`). At the full learning rate the `int64` arm passed 11 of 12 stages, then
+collapsed to 6.0% (`results/latent_reasoning_must_use_full_rate.md`). The lower rate was chosen by training loss alone. The
+`int64` choices are now made without noise, unlike in the two older tests above.
+
+The tree test with this training fails (`results/latent_tree_search_must_use.md`): BitWalk-Tree gets 4.7% on 2-4 step deduction, one
+`int64` path 3.1%, free vectors 97.7% and pause tokens 98.7%. In 3,000 steps the `int64` arms took away only one written step
+of deduction, and no arm learned even the written steps of tracking. So the tree search still shows no benefit.
+
 **Overall.** Search with a rule checker makes a small model far better at puzzles. The soft token carries the plan to
-the model, but nothing here shows it beats writing the plan as text, or that it makes the model reason better.
+the model, but nothing here shows it beats writing the plan as text. Hidden `int64` thoughts can carry a chain of simple steps when
+training forces the model to use them. That is shown on one made-up task only, not for reasoning in general.
 
 ### Reproduce
 
@@ -220,13 +245,15 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_long_horizon.py    # ~70 min
 .venv/bin/python scripts/bench_latent_tree_search.py    # ~65 min
 .venv/bin/python scripts/bench_latent_reasoning.py    # ~55 min
+.venv/bin/python scripts/bench_latent_reasoning.py --must_use --steps 3000 --rate 0.25 --out results/latent_reasoning_must_use    # ~40 min
+.venv/bin/python scripts/bench_latent_tree_search.py --must_use --steps 3000 --rate 0.25 --out results/latent_tree_search_must_use    # ~40 min
 .venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results
 ```
 
 ## Not shown yet
 
 The swarm and engram modules have unit tests on small inputs only; nothing here measures them inside a real LLM. All
-results are one seed on a 0.5B model. The kernel judge runs generated code in the same process as its checks, so code
+results are on a 0.5B model and, except the forced hidden thoughts (two seeds), one seed. The kernel judge runs generated code in the same process as its checks, so code
 written to cheat could fake a pass; no such case was looked for.
 
 A write-up with the theory and all results is in `paper/main.tex`.

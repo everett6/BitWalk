@@ -30,8 +30,8 @@ def test_a_bitwalk_thought_is_one_exact_int64_and_still_learns():
     seen = []
     thinker.bridge.register_forward_pre_hook(lambda _m, args: seen.append(args[0]))
     thinker(hidden).square().sum().backward()
-    assert thinker.read.weight.grad.abs().sum() >= 0 and seen[0].requires_grad
+    assert thinker.read.out.weight.grad.abs().sum() > 0
     thinker.eval()(hidden)
     codec = thinker.codec
     assert torch.allclose(codec.encode(codec.decode(seen[1])), seen[1], atol=1e-5)
-    assert codec.decode(seen[1]).equal(codec.pack_int64(thinker.read(hidden).unflatten(-1, (32, 4)).argmax(-1)))
+    assert codec.decode(seen[1]).equal(codec.pack_int64(thinker.read(hidden, 1)[0][:, 0].argmax(-1)))

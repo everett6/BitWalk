@@ -1,0 +1,283 @@
+{
+  "args": {
+    "model_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+    "steps": 3000,
+    "batch": 32,
+    "n_eval": 256,
+    "seed": 0,
+    "rate": 0.25,
+    "must_use": true,
+    "allow_download": false,
+    "out": "results/latent_reasoning_must_use"
+  },
+  "hops": [
+    1,
+    2,
+    3,
+    4,
+    6,
+    8,
+    10,
+    12,
+    16
+  ],
+  "results": {
+    "Hidden thoughts, free vectors (Coconut style)": {
+      "right": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "swapped": [
+        0.0390625,
+        0.06640625,
+        0.0546875,
+        0.08203125,
+        0.05859375,
+        0.078125,
+        0.0390625,
+        0.05859375,
+        0.05859375
+      ],
+      "seconds": 16.381115913391113
+    },
+    "Hidden thoughts, one BitWalk int64 each": {
+      "right": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "swapped": [
+        0.0390625,
+        0.06640625,
+        0.0546875,
+        0.08203125,
+        0.05859375,
+        0.078125,
+        0.0390625,
+        0.05859375,
+        0.05859375
+      ],
+      "seconds": 16.52631115913391
+    },
+    "No thinking, written steps taken away": {
+      "right": [
+        0.9921875,
+        0.88671875,
+        0.76171875,
+        0.64453125,
+        0.0,
+        0.00390625,
+        0.0,
+        0.00390625,
+        0.0
+      ],
+      "swapped": null,
+      "seconds": 4.209868907928467
+    }
+  },
+  "train_log": {
+    "Hidden thoughts, free vectors (Coconut style)": [
+      {
+        "step": 300,
+        "loss": 1.1801,
+        "seconds": 51
+      },
+      {
+        "step": 600,
+        "loss": 0.7282,
+        "seconds": 138
+      },
+      {
+        "step": 900,
+        "loss": 0.0845,
+        "seconds": 235
+      },
+      {
+        "step": 1200,
+        "loss": 0.002,
+        "seconds": 336
+      },
+      {
+        "step": 1500,
+        "loss": 0.0018,
+        "seconds": 437
+      },
+      {
+        "step": 1800,
+        "loss": 0.0016,
+        "seconds": 535
+      },
+      {
+        "step": 2100,
+        "loss": 0.0004,
+        "seconds": 635
+      },
+      {
+        "step": 2400,
+        "loss": 0.0015,
+        "seconds": 739
+      },
+      {
+        "step": 2700,
+        "loss": 0.0,
+        "seconds": 838
+      },
+      {
+        "step": 3000,
+        "loss": 0.0016,
+        "seconds": 940,
+        "stages": [
+          149,
+          226,
+          265,
+          290,
+          315,
+          340,
+          365,
+          519,
+          544,
+          653,
+          678,
+          703
+        ]
+      }
+    ],
+    "Hidden thoughts, one BitWalk int64 each": [
+      {
+        "step": 300,
+        "loss": 1.2491,
+        "seconds": 48
+      },
+      {
+        "step": 600,
+        "loss": 0.1292,
+        "seconds": 135
+      },
+      {
+        "step": 900,
+        "loss": 0.0091,
+        "seconds": 235
+      },
+      {
+        "step": 1200,
+        "loss": 0.0022,
+        "seconds": 337
+      },
+      {
+        "step": 1500,
+        "loss": 0.0,
+        "seconds": 440
+      },
+      {
+        "step": 1800,
+        "loss": 0.0,
+        "seconds": 539
+      },
+      {
+        "step": 2100,
+        "loss": 0.0,
+        "seconds": 638
+      },
+      {
+        "step": 2400,
+        "loss": 0.0,
+        "seconds": 742
+      },
+      {
+        "step": 2700,
+        "loss": 0.0,
+        "seconds": 839
+      },
+      {
+        "step": 3000,
+        "loss": 0.0,
+        "seconds": 941,
+        "stages": [
+          150,
+          256,
+          292,
+          324,
+          349,
+          422,
+          447,
+          472,
+          497,
+          522,
+          547,
+          572
+        ]
+      }
+    ],
+    "No thinking, written steps taken away": [
+      {
+        "step": 300,
+        "loss": 1.2944,
+        "seconds": 43
+      },
+      {
+        "step": 600,
+        "loss": 0.4301,
+        "seconds": 84
+      },
+      {
+        "step": 900,
+        "loss": 0.4892,
+        "seconds": 125
+      },
+      {
+        "step": 1200,
+        "loss": 0.4061,
+        "seconds": 166
+      },
+      {
+        "step": 1500,
+        "loss": 0.2889,
+        "seconds": 207
+      },
+      {
+        "step": 1800,
+        "loss": 0.4198,
+        "seconds": 247
+      },
+      {
+        "step": 2100,
+        "loss": 0.5078,
+        "seconds": 288
+      },
+      {
+        "step": 2400,
+        "loss": 0.3838,
+        "seconds": 328
+      },
+      {
+        "step": 2700,
+        "loss": 0.3058,
+        "seconds": 368
+      },
+      {
+        "step": 3000,
+        "loss": 0.2759,
+        "seconds": 408,
+        "stages": [
+          148,
+          290,
+          742,
+          1714
+        ]
+      }
+    ]
+  }
+}

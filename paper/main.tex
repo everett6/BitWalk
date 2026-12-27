@@ -26,7 +26,8 @@ thought. Controls show the limits: the search alone does as well, and the plan w
 Python tasks that need 36--48 moves, chained soft tokens reach 57.0\% and text 91.4\%. Weight sliders set by a 32-number recurrent state
 keep one rule over 16{,}384 tokens in constant memory, but mostly lose four. On mathematics, writing and GPU
 kernels, where no checker exists, the plan is not shown to help. The method is a compact way to pass a verified plan to
-a model, not a way to make the model reason better.
+a model. Without a planner, a model trained so that it must use its own 64-bit thoughts follows chains of up to 16 steps
+with 100\% accuracy on one synthetic task; the same is not shown for reasoning in general.
 \end{abstract}
 
 \section{Introduction}
@@ -280,6 +281,17 @@ branches at random does not lower the scores. In a second task, following a chai
 the same training schedule without any thinking 71.2\% and written steps 100\%. The model thus ignores the content of its
 hidden thoughts; the gain over direct answers comes from the training schedule. We find no benefit from internal search.
 
+\paragraph{Forcing the model to use its thoughts.} We then hide the question from every token after the first thought, so that
+only the thoughts can carry it, and take a written step away only once the loss of the current stage is below 0.1. On the
+chain task, with two seeds, 64-bit thoughts and free vectors both score 100\% on 1 to 12 steps and on 16 steps, which training never
+shows. With the thoughts of another question they fall to 6.0\% and 4.9\%, the level of guessing. The same
+schedule without thinking scores 41.2\% and 40.8\%, and the best such control of any run 71.2\%. The model now depends on its
+thoughts, and one 64-bit integer per step is enough. This is one synthetic task with one thought given per step, and
+written steps also score 100\%. The hiding, the schedule, the quantizer without noise and the learning rate changed together, so
+their separate effects are not known. Earlier attempts failed: a fixed schedule with noisy quantization stayed at guessing, and at four
+times the learning rate the 64-bit arm collapsed to 6.0\% after passing 11 of 12 stages. On the tree task this training fails:
+the tree scores 4.7\% on deduction with two to four steps, against 98.7\% for pause tokens.
+
 \section{Tasks without a rule checker}
 Mathematics, story writing and GPU kernels offer nothing to search against, so the proposer must guess a plan. On MATH-500
 the normal model solves 8.6\%, plain fine-tuning 8.6\% and BitWalk 6.8\%; a plan taken from another problem gives 8.8\%. In
@@ -289,13 +301,14 @@ BitWalk 11.5\% (difference 1.5 points, 95\% interval $-3.0$ to $+6.0$). A plan f
 is not shown to help. No arm solved any of 100 KernelBench level-1 tasks.
 
 \section{Limitations}
-All results use one seed and, except for the writing judge, one 0.5B model. The mazes, grids and name-the-robot tasks are
+All results use one seed, except the forced hidden thoughts (two seeds), and, except for the writing judge, one 0.5B model. The mazes, grids and name-the-robot tasks are
 synthetic and have cheap exact solvers. Text plans were about as good or better wherever we compared them. We found no evidence
-that the method improves the reasoning of the model itself: it moves a plan into the model, and a checker finds the plan.
+that the method improves the reasoning of the model in general. With a planner, it moves a plan into the model, and a checker finds the plan.
 
 \section{Conclusion}
 A plan of 32 two-bit moves fits exactly in one vector, and a small language model can read it from one soft token. Plans
 from a verified search make the model much better at puzzles, but the search deserves the credit, and plain text carries
-the plan equally well, and better when plans are long.
+the plan equally well, and better when plans are long. Without a planner, the model uses 64-bit thoughts of its own only
+when training forces it to, which we show on one synthetic task.
 
 \end{document}

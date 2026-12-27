@@ -69,6 +69,21 @@ def test_value_head_and_taboo_choose_the_thoughts(lm, monkeypatch):
     assert torch.allclose(t.values[:, 0, 0], best)
 
 
+@pytest.mark.parametrize("hide", [0, 3])
+def test_a_hidden_question_can_travel_only_through_the_thoughts(lm, hide):
+    """With every thought forced to be the same, two questions must look the same afterwards, unless they are visible."""
+    tree = BitWalkTreeReasoner(lm.model.embed_tokens.weight, ticks=2).eval()
+    tree.bridge.register_forward_hook(lambda _m, _a, out: torch.full_like(out, 0.1))
+    other = PROMPT.clone()
+    other[:, -3:] += 20
+    with torch.no_grad():
+        a, b = (tree.think(lm.eval(), p, hide=hide) for p in (PROMPT, other))
+        more = torch.nn.functional.pad(a.seen, (0, 1), value=1)
+        after = [lm.model(input_ids=PROMPT.repeat_interleave(2, 0)[:, :1], past_key_values=t.cache, attention_mask=more) for t in (a, b)]
+    same = torch.allclose(a.hidden, b.hidden, atol=1e-5), torch.allclose(*(x.last_hidden_state for x in after), atol=1e-5)
+    assert same == ((True, True) if hide else (False, False))
+
+
 def test_single_path_is_greedy_when_testing_and_free_vectors_have_no_code(lm):
     path = BitWalkTreeReasoner(lm.model.embed_tokens.weight, branches=1, width=1).eval()
     assert path.think(lm, PROMPT).paths.equal(path.think(lm, PROMPT).paths)

@@ -33,6 +33,20 @@ def save(dest: Path, record: dict, text: str | None = None) -> None:
     partial.unlink(missing_ok=True)
 
 
+class Stages:
+    """Takes one more written step away whenever the last 25 losses average below 0.1."""
+
+    def __init__(self, last: int):
+        self.now, self.last, self.recent, self.reached = 0, last, [], []
+
+    def update(self, step: int, loss: float) -> None:
+        self.recent = [*self.recent[-24:], loss]
+        if self.now < self.last and len(self.recent) == 25 and sum(self.recent) < 2.5:
+            self.now, self.recent = self.now + 1, []
+            self.reached.append(step)
+            print(f"    stage {self.now} from step {step}", flush=True)
+
+
 def finished_arms(dest: Path, args: dict) -> tuple[dict, dict]:
     """Results and training logs of the arms an interrupted run with the same arguments had finished."""
     partial = Path(f"{dest}.partial.json")

@@ -24,7 +24,10 @@ class LatentValueHead(nn.Module):
 
 
 class ThoughtQuantizerHead(nn.Module):
-    """Hidden state -> two-bit symbols, hard going forward and soft going back (straight-through Gumbel-softmax)."""
+    """Hidden state -> two-bit symbols, hard going forward and soft going back (straight-through).
+
+    Several samples are drawn with Gumbel noise. A single one is the best choice, without noise.
+    """
 
     def __init__(self, d_llm: int, steps: int, temperature: float):
         super().__init__()
@@ -32,12 +35,14 @@ class ThoughtQuantizerHead(nn.Module):
         self.out = nn.Linear(d_llm, 4 * steps)
 
     def forward(self, hidden: Tensor, samples: int) -> tuple[Tensor, Tensor]:
-        """(n, d_llm) -> one-hot symbols (n, samples, T, 4) and the mean entropy. One sample outside training is greedy."""
-        logits = self.out(hidden.float()).unflatten(-1, (self.steps, 4))
+        """(n, d_llm) -> one-hot symbols (n, samples, T, 4) and the mean entropy."""
+        # Normalised and tripled so that the choices outweigh the noise from the start; without it nothing was learned.
+        logits = 3 * self.out(F.layer_norm(hidden.float(), hidden.shape[-1:])).unflatten(-1, (self.steps, 4))
         logp = logits.log_softmax(-1)
         many = logits[:, None].expand(-1, samples, -1, -1)
-        if samples == 1 and not self.training:
-            hard = F.one_hot(many.argmax(-1), 4).to(logits.dtype)
+        if samples == 1:
+            soft = many.softmax(-1)
+            hard = F.one_hot(many.argmax(-1), 4).to(logits.dtype) + soft - soft.detach()
         else:
             hard = F.gumbel_softmax(many, self.temperature, hard=True)
         return hard, -(logp.exp() * logp).sum(-1).mean()
@@ -49,6 +54,7 @@ class Thoughts(NamedTuple):
     width: int
     values: Tensor  # (n, width, ticks) value logits along each surviving path; no ticks without branching
     entropy: Tensor
+    seen: Tensor  # (n * width, cached length), 0 where later tokens may not look
     paths: Tensor  # (n, width, ticks) int64 thoughts along each surviving path; no ticks for free vectors
 
 
@@ -80,13 +86,22 @@ class BitWalkTreeReasoner(nn.Module):
         v = hard.flatten(-2) @ self.codec.atoms.flatten(0, 1) / self.codec.steps**0.5
         return v, self.codec.pack_int64(hard.argmax(-1)), entropy
 
-    def think(self, lm: nn.Module, prompt: Tensor, ticks: int | None = None, pick_at_random: bool = False) -> Thoughts:
-        """Thinks after ``prompt`` (n, L), whose rows must have equal length."""
+    def think(self, lm: nn.Module, prompt: Tensor, ticks: int | None = None, pick_at_random: bool = False,
+              hide: int = 0) -> Thoughts:  # fmt: skip
+        """Thinks after ``prompt`` (n, L), whose rows must have equal length.
+
+        The last ``hide`` prompt tokens can be seen only while the first thought is made, so what they say must
+        travel through the thoughts.
+        """
+        ticks = self.ticks if ticks is None else ticks
         n, width, first = len(prompt), 1, torch.arange(len(prompt), device=prompt.device)[:, None]
         out = lm.model(input_ids=prompt, use_cache=True)
         cache, hidden = out.past_key_values, out.last_hidden_state[:, -1:]
+        seen_by_all = torch.ones_like(prompt)
+        if ticks and hide:
+            seen_by_all[:, -hide:] = 0
         rejected, values, paths, entropy = [], [], [], hidden.new_zeros(()).float()
-        for _ in range(self.ticks if ticks is None else ticks):
+        for tick in range(ticks):
             each = self.branches // width
             v, codes, h = self._candidates(hidden[:, 0], each)
             entropy = entropy + h
@@ -111,7 +126,11 @@ class BitWalkTreeReasoner(nn.Module):
             if codes is not None:
                 paths.append(codes.view(n, width))
             soft = self.bridge(v.reshape(n * width, -1)).to(hidden.dtype)
-            out = lm.model(inputs_embeds=soft, past_key_values=cache, use_cache=True)
+            out = lm.model(
+                inputs_embeds=soft, past_key_values=cache, use_cache=True,
+                attention_mask=F.pad(seen_by_all, (0, tick + 1), value=1).repeat_interleave(width, 0),
+            )  # fmt: skip
             cache, hidden = out.past_key_values, out.last_hidden_state[:, -1:]
         stack = lambda x: torch.stack(x, -1) if x else hidden.new_zeros(n, width, 0)  # noqa: E731
-        return Thoughts(cache, hidden, width, stack(values), entropy, stack(paths))
+        mask = F.pad(seen_by_all, (0, ticks), value=1).repeat_interleave(width, 0)
+        return Thoughts(cache, hidden, width, stack(values), entropy, mask, stack(paths))

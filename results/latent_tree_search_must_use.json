@@ -1,0 +1,460 @@
+{
+  "args": {
+    "model_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+    "steps": 3000,
+    "batch": 32,
+    "n_eval": 128,
+    "n_latency": 20,
+    "seed": 0,
+    "rate": 0.25,
+    "must_use": true,
+    "allow_download": false,
+    "out": "results/latent_tree_search_must_use"
+  },
+  "results": {
+    "Vanilla Coconut (free vectors, one path)": {
+      "cells": {
+        "deduction 2": {
+          "right": 1.0,
+          "swapped": 0.0859375
+        },
+        "deduction 3": {
+          "right": 0.984375,
+          "swapped": 0.078125
+        },
+        "deduction 4": {
+          "right": 0.9453125,
+          "swapped": 0.1171875
+        },
+        "deduction 5": {
+          "right": 0.2421875,
+          "swapped": 0.046875
+        },
+        "deduction 6": {
+          "right": 0.2109375,
+          "swapped": 0.078125
+        },
+        "tracking 2": {
+          "right": 0.0390625,
+          "swapped": 0.0546875
+        },
+        "tracking 3": {
+          "right": 0.0546875,
+          "swapped": 0.046875
+        },
+        "tracking 4": {
+          "right": 0.0859375,
+          "swapped": 0.078125
+        },
+        "tracking 5": {
+          "right": 0.0234375,
+          "swapped": 0.0390625
+        },
+        "tracking 6": {
+          "right": 0.0859375,
+          "swapped": 0.0625
+        }
+      },
+      "tokens": 1.0,
+      "ms": 69.6352048740664
+    },
+    "BitWalk-Coconut (int64 thoughts, one path)": {
+      "cells": {
+        "deduction 2": {
+          "right": 0.078125,
+          "swapped": 0.078125
+        },
+        "deduction 3": {
+          "right": 0.0078125,
+          "swapped": 0.0
+        },
+        "deduction 4": {
+          "right": 0.0078125,
+          "swapped": 0.0078125
+        },
+        "deduction 5": {
+          "right": 0.0,
+          "swapped": 0.0
+        },
+        "deduction 6": {
+          "right": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 2": {
+          "right": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 3": {
+          "right": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 4": {
+          "right": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 5": {
+          "right": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 6": {
+          "right": 0.0,
+          "swapped": 0.0
+        }
+      },
+      "tokens": 1.0,
+      "ms": 70.5609067234036
+    },
+    "BitWalk-Tree (8 thoughts, keep 2)": {
+      "cells": {
+        "deduction 2": {
+          "right": 0.125,
+          "any path": 0.140625,
+          "paths agree": 0.90625,
+          "random": 0.1171875,
+          "swapped": 0.0859375
+        },
+        "deduction 3": {
+          "right": 0.015625,
+          "any path": 0.0234375,
+          "paths agree": 0.9296875,
+          "random": 0.0234375,
+          "swapped": 0.0078125
+        },
+        "deduction 4": {
+          "right": 0.0,
+          "any path": 0.0078125,
+          "paths agree": 0.90625,
+          "random": 0.0,
+          "swapped": 0.0078125
+        },
+        "deduction 5": {
+          "right": 0.0,
+          "any path": 0.0,
+          "paths agree": 0.9296875,
+          "random": 0.0,
+          "swapped": 0.0
+        },
+        "deduction 6": {
+          "right": 0.0,
+          "any path": 0.0,
+          "paths agree": 0.8828125,
+          "random": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 2": {
+          "right": 0.0,
+          "any path": 0.0,
+          "paths agree": 1.0,
+          "random": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 3": {
+          "right": 0.0,
+          "any path": 0.0,
+          "paths agree": 1.0,
+          "random": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 4": {
+          "right": 0.0,
+          "any path": 0.0,
+          "paths agree": 1.0,
+          "random": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 5": {
+          "right": 0.0,
+          "any path": 0.0,
+          "paths agree": 1.0,
+          "random": 0.0,
+          "swapped": 0.0
+        },
+        "tracking 6": {
+          "right": 0.0,
+          "any path": 0.0,
+          "paths agree": 1.0,
+          "random": 0.0,
+          "swapped": 0.0
+        }
+      },
+      "tokens": 1.0,
+      "ms": 72.15740745159565
+    },
+    "Control: pause tokens": {
+      "cells": {
+        "deduction 2": {
+          "right": 0.9921875
+        },
+        "deduction 3": {
+          "right": 1.0
+        },
+        "deduction 4": {
+          "right": 0.96875
+        },
+        "deduction 5": {
+          "right": 0.7734375
+        },
+        "deduction 6": {
+          "right": 0.46875
+        },
+        "tracking 2": {
+          "right": 0.0
+        },
+        "tracking 3": {
+          "right": 0.0
+        },
+        "tracking 4": {
+          "right": 0.0
+        },
+        "tracking 5": {
+          "right": 0.0
+        },
+        "tracking 6": {
+          "right": 0.0
+        }
+      },
+      "tokens": 1.0,
+      "ms": 22.74279644843773
+    }
+  },
+  "train_log": {
+    "Vanilla Coconut (free vectors, one path)": [
+      {
+        "step": 300,
+        "loss": 11.6083,
+        "seconds": 52
+      },
+      {
+        "step": 600,
+        "loss": 6.1252,
+        "seconds": 106
+      },
+      {
+        "step": 900,
+        "loss": 5.6676,
+        "seconds": 159
+      },
+      {
+        "step": 1200,
+        "loss": 4.6926,
+        "seconds": 213
+      },
+      {
+        "step": 1500,
+        "loss": 4.8824,
+        "seconds": 267
+      },
+      {
+        "step": 1800,
+        "loss": 4.3389,
+        "seconds": 322
+      },
+      {
+        "step": 2100,
+        "loss": 4.4471,
+        "seconds": 383
+      },
+      {
+        "step": 2400,
+        "loss": 4.3386,
+        "seconds": 450
+      },
+      {
+        "step": 2700,
+        "loss": 4.5889,
+        "seconds": 515
+      },
+      {
+        "step": 3000,
+        "loss": 4.1976,
+        "seconds": 583,
+        "stages": {
+          "deduction": [
+            291,
+            1827,
+            2120,
+            2515
+          ],
+          "tracking": []
+        }
+      }
+    ],
+    "BitWalk-Coconut (int64 thoughts, one path)": [
+      {
+        "step": 300,
+        "loss": 11.5776,
+        "seconds": 50
+      },
+      {
+        "step": 600,
+        "loss": 6.2557,
+        "seconds": 105
+      },
+      {
+        "step": 900,
+        "loss": 5.7254,
+        "seconds": 157
+      },
+      {
+        "step": 1200,
+        "loss": 4.2147,
+        "seconds": 212
+      },
+      {
+        "step": 1500,
+        "loss": 4.1776,
+        "seconds": 265
+      },
+      {
+        "step": 1800,
+        "loss": 3.7761,
+        "seconds": 320
+      },
+      {
+        "step": 2100,
+        "loss": 3.7139,
+        "seconds": 375
+      },
+      {
+        "step": 2400,
+        "loss": 3.8221,
+        "seconds": 429
+      },
+      {
+        "step": 2700,
+        "loss": 4.0613,
+        "seconds": 482
+      },
+      {
+        "step": 3000,
+        "loss": 3.7079,
+        "seconds": 537,
+        "stages": {
+          "deduction": [
+            296
+          ],
+          "tracking": []
+        }
+      }
+    ],
+    "BitWalk-Tree (8 thoughts, keep 2)": [
+      {
+        "step": 300,
+        "loss": 11.5416,
+        "seconds": 58
+      },
+      {
+        "step": 600,
+        "loss": 6.3748,
+        "seconds": 127
+      },
+      {
+        "step": 900,
+        "loss": 6.1729,
+        "seconds": 193
+      },
+      {
+        "step": 1200,
+        "loss": 5.0136,
+        "seconds": 262
+      },
+      {
+        "step": 1500,
+        "loss": 4.5001,
+        "seconds": 330
+      },
+      {
+        "step": 1800,
+        "loss": 3.9955,
+        "seconds": 400
+      },
+      {
+        "step": 2100,
+        "loss": 3.8767,
+        "seconds": 469
+      },
+      {
+        "step": 2400,
+        "loss": 3.9643,
+        "seconds": 538
+      },
+      {
+        "step": 2700,
+        "loss": 4.219,
+        "seconds": 605
+      },
+      {
+        "step": 3000,
+        "loss": 3.8583,
+        "seconds": 674,
+        "stages": {
+          "deduction": [
+            296
+          ],
+          "tracking": []
+        }
+      }
+    ],
+    "Control: pause tokens": [
+      {
+        "step": 300,
+        "loss": 11.5022,
+        "seconds": 51
+      },
+      {
+        "step": 600,
+        "loss": 5.4952,
+        "seconds": 100
+      },
+      {
+        "step": 900,
+        "loss": 5.6562,
+        "seconds": 148
+      },
+      {
+        "step": 1200,
+        "loss": 4.6542,
+        "seconds": 199
+      },
+      {
+        "step": 1500,
+        "loss": 4.3079,
+        "seconds": 249
+      },
+      {
+        "step": 1800,
+        "loss": 3.4973,
+        "seconds": 301
+      },
+      {
+        "step": 2100,
+        "loss": 3.3265,
+        "seconds": 351
+      },
+      {
+        "step": 2400,
+        "loss": 3.3408,
+        "seconds": 402
+      },
+      {
+        "step": 2700,
+        "loss": 3.6293,
+        "seconds": 452
+      },
+      {
+        "step": 3000,
+        "loss": 3.2686,
+        "seconds": 503,
+        "stages": {
+          "deduction": [
+            296,
+            1077,
+            1822,
+            1936
+          ],
+          "tracking": []
+        }
+      }
+    ]
+  }
+}
