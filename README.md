@@ -176,6 +176,29 @@ from perfect solutions of this one puzzle, and it scores the same without the LL
 not latent reasoning. A simple known rule also solves every size. In a first run the planner failed at 12 disks because it
 had always seen empty slots in front of the disks (`results/long_horizon_no_spare_slots.md`); two spare slots fixed that.
 
+**Tree search inside hidden thoughts** (`results/latent_tree_search.md`). Here nothing outside the LLM plans or checks. At each of
+4 ticks the LLM draws 8 `int64` thoughts from its own hidden state, a learned value head scores them, thoughts like rejected
+ones lose points, and the best 2 go on (`bitwalk/latent_tree.py`). Problems are made in the style of ProsQA (which of two classes?
+guessing gives 50%) and of state tracking (sums that wrap at 10, guessing gives 10%). Training uses 2 to 4 steps.
+
+| Arm | Deduction, 2-4 steps | Deduction, 5-6 | Tracking, 2-4 | Tracking, 5-6 | Tokens written | ms per problem |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct answer | 54.7% | 49.2% | 10.4% | 10.2% | 1.0 | 23 |
+| Text chain-of-thought | 100.0% | 100.0% | 93.8% | 9.8% | 7.7 | 86 |
+| Vanilla Coconut | 99.7% | 89.8% | 9.4% | 8.6% | 1.0 | 64 |
+| BitWalk-Coconut, one path | 99.7% | 84.8% | 9.9% | 9.0% | 1.0 | 65 |
+| BitWalk-Tree, 8 thoughts, keep 2 | 100.0% | 87.9% | 10.4% | 9.4% | 1.0 | 67 |
+| Control: constant pause tokens | 100.0% | 87.1% | 9.1% | 10.9% | 1.0 | 23 |
+
+The tree does not help. Constant pause tokens, which carry no thought, score the same and are about three times faster. Giving the LLM the
+thoughts of another question, or picking branches at random, does not lower the score either, so it ignores what the
+thoughts say. The jump over the direct answer comes from the training schedule, which takes written steps away one by one.
+Written thinking is best on both tasks, and no hidden-thought arm learned to track sums.
+
+A second test (`results/latent_reasoning.md`) follows a chain through a shuffled map, with one thought per step. Mean over 1 to
+12 steps: written 100.0%, free vectors 72.3%, the same schedule with no thinking at all 71.2%, pause tokens 70.3%, BitWalk
+thoughts 70.1%, direct answer 48.1%. Again the hidden thoughts add nothing.
+
 **Overall.** Search with a rule checker makes a small model far better at puzzles. The soft token carries the plan to
 the model, but nothing here shows it beats writing the plan as text, or that it makes the model reason better.
 
@@ -195,6 +218,8 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_novelty_discovery.py    # needs the PPNL run above
 .venv/bin/python scripts/bench_hypernet_and_context.py
 .venv/bin/python scripts/bench_long_horizon.py    # ~70 min
+.venv/bin/python scripts/bench_latent_tree_search.py    # ~65 min
+.venv/bin/python scripts/bench_latent_reasoning.py    # ~55 min
 .venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results
 ```
 

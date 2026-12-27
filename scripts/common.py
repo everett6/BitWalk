@@ -33,6 +33,13 @@ def save(dest: Path, record: dict, text: str | None = None) -> None:
     partial.unlink(missing_ok=True)
 
 
+def finished_arms(dest: Path, args: dict) -> tuple[dict, dict]:
+    """Results and training logs of the arms an interrupted run with the same arguments had finished."""
+    partial = Path(f"{dest}.partial.json")
+    old = json.loads(partial.read_text()) if partial.exists() else {}
+    return (old["results"], old["train_log"]) if old.get("args") == args else ({}, {})
+
+
 def load_lm(model_id: str, adapters: list[str], allow_download: bool = False):
     """BF16 model with one fresh rank-16 LoRA (q_proj, v_proj) per name, and its tokenizer."""
     from peft import LoraConfig, get_peft_model

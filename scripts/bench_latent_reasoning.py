@@ -22,7 +22,7 @@ from torch import Tensor, nn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import fit, load_lm, out_path, save  # noqa: E402
+from common import finished_arms, fit, load_lm, out_path, save  # noqa: E402
 
 from bitwalk import RoPEBitWalkCodec  # noqa: E402
 from bitwalk.bridge import BitWalkSoftTokenBridge  # noqa: E402
@@ -73,13 +73,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model_id", default="Qwen/Qwen2.5-Coder-0.5B-Instruct")
     parser.add_argument("--steps", type=int, default=3000)
-    parser.add_argument("--batch", type=int, default=64)
+    parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--n_eval", type=int, default=256, help="unseen maps per number of steps")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--allow_download", action="store_true", help="fetch the model if it is not cached")
     parser.add_argument("--out", default="results/latent_reasoning", help="output path without extension")
     args = parser.parse_args()
-    begin, dest = time.time(), out_path(args.out)
+    dest = out_path(args.out)
     arms = {
         "No thinking, answers only": "plain",
         "No thinking, written steps taken away": "none",
@@ -174,8 +174,10 @@ def main() -> None:
             swapped.append(kept / (args.n_eval // 64 * 64))
         return {"right": right, "swapped": swapped if arm in ("free", "bitwalk") else None, "seconds": time.time() - clock}
 
-    results, logs = {}, {}
+    results, logs = finished_arms(dest, vars(args))  # each arm sets its own seeds, so stopping changes nothing
     for name, arm in arms.items():
+        if name in results:
+            continue
         thinker, logs[name] = train(arm)
         results[name] = evaluate(arm, thinker)
         print(f"  {name}: {results[name]}", flush=True)
@@ -193,7 +195,7 @@ def main() -> None:
         "",
         f"Correct final letters on {args.n_eval} unseen maps per column; a guess is right about 5% of the time. {HOPS[-1]} steps never "
         "appear in training. Every thinking arm gets exactly one token or vector per step.",
-        f"{args.steps} steps x {args.batch} per arm on the same problems; {args.model_id}; seed {args.seed}; {(time.time() - begin) / 60:.0f} minutes.",
+        f"{args.steps} steps x {args.batch} per arm on the same problems; {args.model_id}; seed {args.seed}; {sum(x[-1]['seconds'] for x in logs.values()) / 60:.0f} minutes of training.",
     ]
     print("\n" + "\n".join(lines))
     record = {"args": vars(args), "hops": HOPS, "results": results, "train_log": logs}

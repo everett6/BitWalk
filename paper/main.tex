@@ -268,6 +268,18 @@ learned this one puzzle from perfect solutions, and a simple recursive rule solv
 at 12 disks because its input then had no empty slot in front, which it had always seen in training; two spare slots fixed this.
 The result shows reliable execution of long plans, not general planning or reasoning inside the language model.
 
+\section{Hidden thoughts without a planner}
+Here nothing outside the language model plans or checks. The model fills its own soft tokens from its last hidden state, as in
+Coconut (arXiv 2412.06769). In the tree version it draws eight 64-bit thoughts per tick, a learned value head and a penalty for likeness to
+rejected thoughts rank them, and the best two go on for four ticks. Training starts from written steps and takes them away one by one.
+
+On two-way deduction with five or six steps, longer than in training, the tree scores 87.9\%, a single 64-bit path 84.8\%, free vectors
+89.8\% and constant pause tokens 87.1\%; direct answers score 49.2\% and written steps 100\%. On sums modulo ten with two to four steps, all
+hidden-thought arms stay at the 10\% of guessing, while written steps reach 93.8\%. Swapping thoughts between questions or picking
+branches at random does not lower the scores. In a second task, following a chain for 1 to 12 steps, 64-bit thoughts score 70.1\%,
+the same training schedule without any thinking 71.2\% and written steps 100\%. The model thus ignores the content of its
+hidden thoughts; the gain over direct answers comes from the training schedule. We find no benefit from internal search.
+
 \section{Tasks without a rule checker}
 Mathematics, story writing and GPU kernels offer nothing to search against, so the proposer must guess a plan. On MATH-500
 the normal model solves 8.6\%, plain fine-tuning 8.6\% and BitWalk 6.8\%; a plan taken from another problem gives 8.8\%. In
