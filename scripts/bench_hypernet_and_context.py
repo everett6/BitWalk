@@ -159,7 +159,7 @@ def part1(tok, model, adapters, args, rng) -> dict:
 
 
 class Streams:
-    """Token streams of an exact length: four rules, then filler. The query is asked separately."""
+    """Token streams of an exact length: one to four rules, then filler. The query is asked separately."""
 
     def __init__(self, tok, rng: random.Random):
         self.rng = rng
@@ -172,16 +172,16 @@ class Streams:
         self.query = {c: self.ids(f"\nQuestion: what is the code for {c}?\nAnswer: the code for {c} is ") for c in COLORS}
         assert len({len(q) for q in self.query.values()}) == 1, "queries must have equal length"
 
-    def batch(self, size: int, length: int) -> tuple[Tensor, Tensor, Tensor]:
+    def batch(self, size: int, length: int, rules: int = 4) -> tuple[Tensor, Tensor, Tensor]:
         rows, queries, targets = [], [], []
         for _ in range(size):
-            colors = self.rng.sample(COLORS, 4)
+            colors = self.rng.sample(COLORS, rules)
             codes = [self.rng.randrange(10) for _ in colors]
             row = self.ids("Rules:" + "".join(f" The code for {c} is {d}." for c, d in zip(colors, codes)))
             assert len(row) <= length
             while len(row) < length:
                 row += self.rng.choice(self.filler)
-            pick = self.rng.randrange(4)
+            pick = self.rng.randrange(rules)
             rows.append(row[:length])
             queries.append(self.query[colors[pick]])
             targets.append(self.digits[codes[pick]])
@@ -208,16 +208,23 @@ def part2(tok, model, adapters, args, rng) -> dict:
     def ask(query: Tensor, cache=None) -> Tensor:
         return model(input_ids=query, past_key_values=cache, use_cache=cache is not None, logits_to_keep=1).logits[:, -1]
 
-    def recurrent_loss(_: int) -> Tensor:
-        n, chunk = rng.choice([(n, c) for n in (1, 2, 4, 8) for c in (64, 128, 256, 512) if n * c <= 2048])
-        ids, query, target = streams.batch(min(16, args.tokens // (n * chunk)), n * chunk)
+    def limits(step: int) -> tuple[int, int]:
+        """Rules and stream length for a step. Starting with four rules in long streams, the sliders learn nothing."""
+        progress = min(1.0, step / (0.6 * args.steps2))
+        return rng.randint(1, 1 + round(3 * progress)), 64 * 2 ** round(5 * progress)
+
+    def recurrent_loss(step: int) -> Tensor:
+        rules, longest = limits(step)
+        n, chunk = rng.choice([(n, c) for n in (1, 2, 4, 8) for c in (64, 128, 256, 512) if n * c <= longest])
+        ids, query, target = streams.batch(min(32, args.tokens // (n * chunk)), n * chunk, rules)
         read(ids, chunk)
         loss = F.cross_entropy(ask(query).float(), target)
         return loss
 
-    def kv_loss(_: int) -> Tensor:
-        length = rng.choice([64, 128, 256, 512, 1024, 2048])
-        ids, query, target = streams.batch(min(16, args.tokens // length), length)
+    def kv_loss(step: int) -> Tensor:
+        rules, longest = limits(step)
+        length = rng.choice([n for n in (64, 128, 256, 512, 1024, 2048) if n <= longest])
+        ids, query, target = streams.batch(min(32, args.tokens // length), length, rules)
         return F.cross_entropy(ask(torch.cat([ids, query], 1)).float(), target)
 
     logs = {}
@@ -255,10 +262,11 @@ def part2(tok, model, adapters, args, rng) -> dict:
         with torch.no_grad(), nullcontext() if adapter else model.disable_adapter():
             for length in LENGTHS:
                 streams.rng = random.Random(args.seed + 1000 + length)  # the same streams for every arm
-                size, right = max(1, 16384 // length // 2), 0
-                for i in range(0, args.n_streams, size):
-                    ids, query, target = streams.batch(min(size, args.n_streams - i), length)
-                    right += int((ask(query, load(ids)).argmax(-1) == target).sum())
+                size, right = max(1, 16384 // length // 2), {1: 0, 4: 0}
+                for rules in right:
+                    for i in range(0, args.n_streams, size):
+                        ids, query, target = streams.batch(min(size, args.n_streams - i), length, rules)
+                        right[rules] += int((ask(query, load(ids)).argmax(-1) == target).sum())
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats()
                 load_ms, ask_ms = [], []
@@ -269,7 +277,8 @@ def part2(tok, model, adapters, args, rng) -> dict:
                     ask_ms.append(timed(ask, query, cache)[1])
                     del cache
                 rows.append({
-                    "arm": arm, "length": length, "accuracy": right / args.n_streams,
+                    "arm": arm, "length": length,
+                    "accuracy": right[4] / args.n_streams, "one_rule": right[1] / args.n_streams,
                     "vram_mb": torch.cuda.max_memory_allocated() / MB,
                     "read_ms": sorted(load_ms)[4], "query_ms": sorted(ask_ms)[4],
                 })  # fmt: skip
@@ -300,11 +309,11 @@ def report(record: dict) -> str:
         lines += [
             "## Rules from the first chunk, asked at the end",
             "",
-            "| Arm | Context tokens | Rule retention | Peak VRAM (MB) | Read + query (ms) | Query after reading (ms) |",
-            "|---|---:|---:|---:|---:|---:|",
+            "| Arm | Context tokens | Retention, 4 rules | Retention, 1 rule | Peak VRAM (MB) | Read + query (ms) | Query after reading (ms) |",
+            "|---|---:|---:|---:|---:|---:|---:|",
         ]
         lines += [
-            f"| {r['arm']} | {r['length']:,} | {r['accuracy']:.1%} | {r['vram_mb']:.0f} "
+            f"| {r['arm']} | {r['length']:,} | {r['accuracy']:.1%} | {r['one_rule']:.1%} | {r['vram_mb']:.0f} "
             f"| {r['read_ms'] + r['query_ms']:.0f} | {r['query_ms']:.0f} |"
             for r in record["part2"]["rows"]
         ]
@@ -313,7 +322,7 @@ def report(record: dict) -> str:
             "",
             f"Chance is 10%. The model alone takes {record['part2']['model_mb']:.0f} MB of the VRAM. "
             f"{a['n_streams']} streams per length, {a['steps2']} steps x at most {a['tokens']} tokens, training streams "
-            f"of at most 2,048 tokens, seed {a['seed']}.",
+            f"grow from one rule in 64 tokens to four rules in 2,048, seed {a['seed']}.",
         ]
     return "\n".join(lines) + "\n"
 
@@ -325,7 +334,7 @@ def main() -> None:
     parser.add_argument("--n_eval", type=int, default=128)
     parser.add_argument("--steps1", type=int, default=1500)
     parser.add_argument("--batch_size", type=int, default=16)
-    parser.add_argument("--steps2", type=int, default=1500)
+    parser.add_argument("--steps2", type=int, default=6000)
     parser.add_argument("--tokens", type=int, default=4096, help="most stream tokens per training step in part 2")
     parser.add_argument("--n_streams", type=int, default=128)
     parser.add_argument("--seed", type=int, default=0)

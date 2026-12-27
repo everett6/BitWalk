@@ -80,12 +80,16 @@ def fig3() -> None:
         x = [r["length"] for r in rows]
         axes[0].plot(x, [r["vram_mb"] for r in rows], color=color, marker=mark, label=label)
         axes[1].plot(x, [r["accuracy"] * 100 for r in rows], color=color, marker=mark, label=label, clip_on=False)
+        if key == "Recurrent":
+            one = min(r["one_rule"] for r in rows)  # lies exactly under the cache line, so it is written, not drawn
+            axes[1].annotate(f"4 rules (recurrent with 1 rule: {one:.0%})", (x[0], 100), (6, -15), textcoords="offset points", fontsize=8)
+            axes[1].annotate("4 rules", (x[1], rows[1]["accuracy"] * 100), (0, 8), textcoords="offset points", fontsize=8)
     axes[0].axhline(part["model_mb"], color=MUTED, lw=1, ls=":")
     axes[0].annotate("model weights", (512, part["model_mb"]), (0, -10), textcoords="offset points", color=MUTED, fontsize=8)
     axes[1].axhline(10, color=MUTED, lw=1, ls=":")
     axes[1].annotate("chance", (512, 10), (0, -10), textcoords="offset points", color=MUTED, fontsize=8)
     axes[0].set(ylabel="Peak GPU memory (MB)", ylim=(0, None))
-    axes[1].set(ylabel="Rule retention (%)", ylim=(0, 105))
+    axes[1].set(ylabel="Questions answered correctly (%)", ylim=(0, 105))
     for ax in axes:
         ax.set_xscale("log", base=2)
         ax.set_xticks([512, 2048, 8192, 16384], ["512", "2,048", "8,192", "16,384"])
@@ -110,7 +114,7 @@ def fig4() -> None:
     """BitWalk arms are blue, language-model baselines orange and controls gray."""
     fig, axes = plt.subplots(2, 1, figsize=(7.4, 5.4), height_ratios=(7, 5))
     paint = lambda name: MUTED if "Control" in name else BLUE if "BitWalk" in name else ORANGE  # noqa: E731
-    long = json.loads((RESULTS / "hybrid_sketch_extension.json").read_text())["results"]
+    long = json.loads((RESULTS / "hybrid_sketch_extension_long.json").read_text())["results"]
     bars(axes[0], [(k, r["pass"], paint(k)) for k, r in long.items()], "Python tasks with 36-48 moves: Pass@1 (%)")
     new = json.loads((RESULTS / "novelty_discovery.json").read_text())["results"]
     bars(axes[1], [(k, r["final"]["novel"], paint(k)) for k, r in new.items()], "Second route after a ban: Novel Pass@1 (%)")
@@ -123,5 +127,5 @@ if __name__ == "__main__":
     fig2()
     if (RESULTS / "hypernet_and_context.json").exists():
         fig3()
-    if (RESULTS / "novelty_discovery.json").exists():
+    if (RESULTS / "hybrid_sketch_extension_long.json").exists():
         fig4()

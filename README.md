@@ -96,6 +96,53 @@ search made it worse on validation (40.0% to 29.0%), so the solver keeps the sea
 the LLM added almost nothing, and the LLM now writes extra moves after the plan. Moves after a solved level do not count, so
 the reward did not stop this. The whole solver still scores below its own search: the LLM loses solutions, it adds none.
 
+**Plans beyond 32 moves** (`results/hybrid_sketch_extension.md`, `results/hybrid_sketch_extension_long.md`). 128 unseen
+Python tasks: drive a named robot through a 20x20 maze in 36-48 moves. A rough route is refined into checked segments, and
+each segment becomes one soft token.
+
+| Arm | Pass@1, 1,200 training steps | Pass@1, 8,000 steps | Context + output tokens |
+|---|---:|---:|---:|
+| Direct answer | 0.0% | 0.0% | 606 |
+| Text chain of thought | 0.0% | 0.0% | 629 |
+| One int64, 31 moves (cannot cover the route) | 0.0% | 0.0% | 108 |
+| BitWalk-Extend: soft tokens only | 0.0% | 52.3% | 126 |
+| BitWalk-Hybrid: soft tokens + text anchors | 0.0% | 57.0% | 130 |
+| Control: same search, plan as text | 91.4% | 91.4% | 164 |
+
+Soft tokens can carry these long plans after much more training, but text stays 34 points ahead (95% interval 26 to 43) with a
+third of the training steps. The text anchors are not shown to help: +4.7 points, interval -5.5 to +15.6. The two arms that
+plan for themselves always trained for 600 steps. Plain breadth-first search finds every route.
+
+**A second route after the first is banned** (`results/novelty_discovery.md`). 128 unseen maps with several shortest routes.
+
+| Arm | Novel and correct |
+|---|---:|
+| Base model, asked for a different approach | 0.8% |
+| Model trained with text reasoning, sampled again | 67.2% |
+| BitWalk without a ban | 75.8% |
+| BitWalk + `SubtractiveMatrixGrader` | 93.0% |
+| Control: BitWalk + plain "not the same route" check | 100.0% |
+
+The grader helps, but a one-line check does better. A novel answer here is another route on a small map, not a new idea.
+
+**Weight sliders from a hypernetwork** (`results/hypernet_and_context.md`). 32 sliders per weight matrix carry a 12-move plan almost as
+well as the soft token: 96.9% against 100.0% on 128 plans, both with LoRA. Without LoRA they reach 18.0% and 14.1%. The
+sliders need fewer trained numbers (0.89M against 1.18M), but more storage (25.5 MB against 4.5 MB), more training steps and
+more time per answer (228 ms against 190 ms).
+
+**Fixed-size memory for long texts** (`results/hypernet_and_context.md`). Rules at the start of the text are asked for at the
+end. The recurrent arm keeps only 32 numbers between 512-token chunks. 128 texts per length; chance is 10%.
+
+| Arm | 1 rule, 16,384 tokens | 4 rules, 16,384 tokens | Peak VRAM, 512 → 16,384 tokens |
+|---|---:|---:|---:|
+| Recurrent sliders, 32 numbers | 100.0% | 32.0% | 1,028 → 1,028 MB |
+| Full KV cache | 100.0% | 100.0% | 1,034 → 1,774 MB |
+| Control: no memory | 14.1% | 11.7% | 1,010 → 1,011 MB |
+
+The memory stays constant, and one rule survives eight times the longest training text. With four rules the state holds about
+one of them. The first version, trained on four rules from the start, stayed at chance
+(`results/hypernet_and_context_no_schedule.md`); this one starts with one short rule and grows.
+
 **Maths, writing and GPU kernels.** These have no rule checker to search with, so BitWalk guesses a plan of 31 step types
 learned from training answers. "Fine-tuned" is the same model and data without BitWalk.
 
@@ -127,13 +174,19 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_math.py
 .venv/bin/python scripts/bench_writing.py --judge path/to/a/local/chat/model
 .venv/bin/python scripts/bench_kernels.py     # runs generated code in a bubblewrap sandbox
+.venv/bin/python scripts/bench_hybrid_sketch_extension.py --read_steps 8000 --out results/hybrid_sketch_extension_long
+.venv/bin/python scripts/bench_novelty_discovery.py    # needs the PPNL run above
+.venv/bin/python scripts/bench_hypernet_and_context.py
+.venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results
 ```
 
 ## Not shown yet
 
-The hypernetwork, recurrent context, swarm and engram modules have unit tests on small inputs only. Nothing here
-measures them inside a real LLM or on long contexts yet; the scripts for that, for plans beyond 32 moves and for finding a
-second route are included, but their results are not published yet. All results are one seed on a 0.5B model.
+The swarm and engram modules have unit tests on small inputs only; nothing here measures them inside a real LLM. All
+results are one seed on a 0.5B model. The kernel judge runs generated code in the same process as its checks, so code
+written to cheat could fake a pass; no such case was looked for.
+
+A write-up with the theory and all results is in `paper/main.tex`.
 
 ## License
 

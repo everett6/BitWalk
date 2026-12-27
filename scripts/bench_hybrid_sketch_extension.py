@@ -178,9 +178,11 @@ def main() -> None:
     test_rng, rng = random.Random(f"test {args.seed}"), random.Random(f"train {args.seed}")
     test = [Task(test_rng) for _ in range(args.n_eval)]
     known = {(frozenset(t.walls), t.start) for t in test}
-    # Mixed lengths, so that readers cannot assume when a plan ends.
-    pool = [Task(rng, *rng.choice([(8, 24), (24, 40), (36, 48), (44, 60)])) for _ in range(4000)]
-    pool = [t for t in pool if (frozenset(t.walls), t.start) not in known]
+
+    def fresh(n: int) -> list[Task]:
+        """New training mazes. Mixed lengths, so that readers cannot assume when a plan ends."""
+        tasks = [Task(rng, *rng.choice([(8, 24), (24, 40), (36, 48), (44, 60)])) for _ in range(n)]
+        return [t for t in tasks if (frozenset(t.walls), t.start) not in known]
 
     solvers, readers = ("direct", "cot"), ("text", "flat", "extend", "hybrid")
     tok, model = load_lm(args.model_id, [*solvers, *readers], args.allow_download)
@@ -208,10 +210,10 @@ def main() -> None:
     for arm in (*solvers, *readers):
         model.set_adapter(arm)
         model.train()
-        size = 8 if arm in solvers else 16
+        size = 4 if arm in solvers else 16  # worked answers are long; gradients add up over four batches
 
         def loss(_: int, arm: str = arm, size: int = size) -> torch.Tensor:
-            tasks = rng.sample(pool, size)
+            tasks = fresh(size)
             plans = [t.shortest[:31] if arm == "flat" else t.shortest for t in tasks]
             answers = [t.thoughts(p) if arm == "cot" else t.code(p) for t, p in zip(tasks, plans)]
             targets = [a + [eos] for a in encode(tok, answers)]
@@ -224,7 +226,7 @@ def main() -> None:
         if arm in runners:
             groups.append({"params": [p for p in runners[arm].parameters() if p.requires_grad], "lr": 1e-3})
         steps = args.solve_steps if arm in solvers else args.read_steps // 3 if arm == "text" else args.read_steps
-        logs[arm] = fit(arm, loss, groups, steps, 2 if arm in solvers else 1)
+        logs[arm] = fit(arm, loss, groups, steps, 4 if arm in solvers else 1)
         torch.cuda.empty_cache()
     model.eval()
     saved = ROOT / "checkpoints" / dest.name
@@ -300,7 +302,8 @@ def main() -> None:
     lines += [
         "",
         f"The architect finds a verified plan for {len(found) / len(test):.1%} of the tasks, on average {longer:.2f} times the "
-        f"shortest length, with {banned:.1f} segments banned and redrawn per sketch.",
+        f"shortest length, with {banned:.1f} segments banned and redrawn per sketch. "
+        "The search is random and draws new routes for each arm, so the share of tasks with a plan differs by a few points.",
         "Two rows are 0% by construction: a search without an LLM writes no Python, and 31 moves cannot cover a route of 36 or "
         "more. Plain breadth-first search over the whole maze also finds every route.",
         f"{len(test)} unseen tasks; {args.solve_steps} steps x 16 for the two arms that see the map, {args.read_steps} x 16 for "

@@ -1,0 +1,91 @@
+{
+  "args": {
+    "model_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+    "n_eval": 128,
+    "alpha": 10,
+    "seed": 0,
+    "allow_download": false,
+    "out": "results/novelty_discovery"
+  },
+  "round1": {
+    "Search alone": 1.0,
+    "BitWalk, written by the LLM": 1.0
+  },
+  "results": {
+    "Base LLM, asked for a different approach": {
+      "plan": {
+        "valid": 0.09375,
+        "novel": 0.0078125,
+        "shared": 0.8,
+        "extra": 0.0
+      },
+      "final": {
+        "valid": 0.09375,
+        "novel": 0.0078125,
+        "shared": 0.8,
+        "extra": 0.0
+      },
+      "ms": 20.40819961712259
+    },
+    "LLM trained with text reasoning, sampled again": {
+      "plan": {
+        "valid": 0.90625,
+        "novel": 0.671875,
+        "shared": 0.32466777408637876,
+        "extra": 0.0
+      },
+      "final": {
+        "valid": 0.90625,
+        "novel": 0.671875,
+        "shared": 0.32466777408637876,
+        "extra": 0.0
+      },
+      "ms": 11.475584656182036
+    },
+    "BitWalk without M_anti": {
+      "plan": {
+        "valid": 1.0,
+        "novel": 0.7578125,
+        "shared": 0.43651202749140894,
+        "extra": 0.0
+      },
+      "final": {
+        "valid": 1.0,
+        "novel": 0.7578125,
+        "shared": 0.43651202749140894,
+        "extra": 0.0
+      },
+      "ms": 5.251797273444936
+    },
+    "BitWalk + SubtractiveMatrixGrader": {
+      "plan": {
+        "valid": 1.0,
+        "novel": 1.0,
+        "shared": 0.36903831845238094,
+        "extra": 0.34375
+      },
+      "final": {
+        "valid": 0.9296875,
+        "novel": 0.9296875,
+        "shared": 0.34512805122048823,
+        "extra": 0.2184873949579832
+      },
+      "ms": 5.676417718746052
+    },
+    "Control: BitWalk + plain 'not the same route' check": {
+      "plan": {
+        "valid": 1.0,
+        "novel": 1.0,
+        "shared": 0.4703776041666667,
+        "extra": 0.0
+      },
+      "final": {
+        "valid": 1.0,
+        "novel": 1.0,
+        "shared": 0.4703776041666667,
+        "extra": 0.0
+      },
+      "ms": 5.230716585856499
+    }
+  }
+}

@@ -1,0 +1,276 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,amssymb,amsthm,booktabs,graphicx,caption}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{../results/figures/}}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\DeclareMathOperator*{\argmax}{arg\,max}
+\newcommand{\ip}[2]{\langle #1,#2\rangle}
+
+\title{BitWalk: Exact Rotary Superposition of Discrete Plans\\as Single-Token Conditioning for Small Language Models}
+\author{Everett}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We store a plan of up to 32 two-bit moves in one 64-bit integer, encode it as a rotary superposition and give it to a
+language model as one soft token. With evenly spaced frequencies the code is orthogonal, and every plan is recovered exactly
+under a simple capacity condition. A 0.5B model executes unseen 12-move plans from this token with 100\% accuracy and fails without
+it. Joined to a search with a rule checker, the same model solves 97.3\% of unseen grid puzzles against 35.5\% for text chain of
+thought. Controls show the limits: the search alone does as well, and the plan written as text does as well or better. On
+Python tasks that need 36--48 moves, chained soft tokens reach 57.0\% and text 91.4\%. Weight sliders set by a 32-number recurrent state
+keep one rule over 16{,}384 tokens in constant memory, but mostly lose four. On mathematics, writing and GPU
+kernels, where no checker exists, the plan is not shown to help. The method is a compact way to pass a verified plan to
+a model, not a way to make the model reason better.
+\end{abstract}
+
+\section{Introduction}
+Many structured tasks separate into a short discrete plan and its execution. A plan can be a route through a grid or the
+nesting of loops and branches in a program. Language models usually write such plans as text, which costs output tokens
+and latency. We study a compact alternative. A plan of $T\le 32$ moves over a four-symbol alphabet is stored as one
+64-bit integer, encoded as one vector, and given to the model as one soft token.
+
+This paper asks three questions. Can the vector hold the plan without loss? Can a pretrained model read it? And does this
+channel help compared with simpler alternatives? The third question needs controls that are easy to leave out: the same
+plan written as text, the same search with no language model, and a classical solver where one exists.
+
+\paragraph{Contributions.}
+\begin{itemize}
+\item A rotary superposition code with an exact recovery guarantee and a precise capacity condition
+(Theorem~\ref{thm:exact}), and measurements showing that a conventional geometric frequency schedule loses more than half
+of the symbols.
+\item A causal ablation showing that a pretrained language model can execute a plan it receives only through
+one soft token.
+\item Benchmarks with controls on planning, long plans in Python code, mathematics, writing, GPU kernels, weight-slider conditioning and long-context memory,
+including the results that do not favour the method.
+\end{itemize}
+
+\section{Exact rotary superposition}
+\label{sec:theory}
+Let $D$ be even and $K=D/2$. We identify $\mathbb{R}^D$ with $\mathbb{C}^K$ under the real inner product
+$\ip{x}{y}=\operatorname{Re}\sum_k x_k\overline{y_k}$. A plan is a word $c_0,\dots,c_{T-1}$ with $c_t\in\{0,1,2,3\}$. Define
+\begin{equation}
+\omega_k=\frac{\pi(k+\tfrac12)}{K},\qquad
+(R_tx)_k=e^{it\omega_k}x_k,\qquad
+(u_c)_k=\frac{1}{\sqrt K}e^{icT\omega_k},\qquad k=0,\dots,K-1.
+\end{equation}
+The code vector and the decoder are
+\begin{equation}
+v=\frac1{\sqrt T}\sum_{t=0}^{T-1}R_tu_{c_t},\qquad
+\hat c_t=\argmax_{c}\,\ip{v}{R_tu_c}.
+\end{equation}
+The atom $R_tu_c$ depends only on the offset $n=t+cT$. Write $a_n$ for it, with $0\le n<4T$; the $4T$ offsets are distinct.
+
+\begin{lemma}\label{lem:gram}
+For integers $m,n$ with $\Delta=n-m$ and $|\Delta|<2D$, the inner product $\ip{a_n}{a_m}$ equals $1$ if $\Delta=0$, $-1$ if
+$|\Delta|=D$, and $0$ otherwise.
+\end{lemma}
+\begin{proof}
+We have $\ip{a_n}{a_m}=\frac1K\sum_{k=0}^{K-1}\cos(\Delta\omega_k)$. The case $\Delta=0$ is immediate. If $|\Delta|=D=2K$,
+then $\Delta\omega_k=\pm(2k+1)\pi$ and every cosine is $-1$. Otherwise $\sin(\pi\Delta/2K)\ne0$, because $0<|\Delta|<4K$ and
+$|\Delta|\neq 2K$. Summing the geometric series gives
+\begin{equation}
+\sum_{k=0}^{K-1}\cos\!\left(\frac{\pi\Delta(k+\frac12)}{K}\right)=\frac{\sin(\pi\Delta)}{2\sin(\pi\Delta/2K)}=0,
+\end{equation}
+since $\Delta$ is an integer.
+\end{proof}
+
+\begin{theorem}[Exact recovery]\label{thm:exact}
+The decoder recovers every plan exactly if either
+\textup{(i)} $4T\le D$, or
+\textup{(ii)} $4T\le 2D$ and $T$ divides $D$.
+In both cases the correct symbol scores $1/\sqrt T$ and every other symbol scores $0$ or $-1/\sqrt T$.
+\end{theorem}
+\begin{proof}
+Let $n_s=s+c_sT$ be the offset used at step $s$. Then $\sqrt T\,\ip{v}{a_{t+cT}}=\sum_{s}\ip{a_{n_s}}{a_{t+cT}}$, and all
+offset differences have absolute value below $4T\le2D$, so Lemma~\ref{lem:gram} applies.
+
+In case (i) all differences are below $D$, so the atoms are orthonormal. The sum is $1$ if $c=c_t$ and $0$ otherwise.
+
+In case (ii) a term equals $-1$ only if $n_s-(t+cT)=\pm D$. Reducing modulo $T$ and using $T\mid D$ gives $s\equiv t$, hence
+$s=t$. Terms with $s\ne t$ therefore vanish. The term $s=t$ is $1$ if $c=c_t$, and is $0$ or $-1$ otherwise. The correct
+symbol is the unique maximiser.
+\end{proof}
+
+\paragraph{The divisibility condition is needed.} For $D=64$, $T=24$ we have $4T=96\le2D$, but $T\nmid D$. Symbol $0$ at step
+$0$ and symbol $2$ at step $16$ have offsets $0$ and $64=D$, so their atoms cancel. In a check with 4{,}000 random plans
+only $10.2\%$ were recovered. The implementation rejects such settings.
+
+\begin{corollary}
+Under condition (i) the code is an isometric embedding of Hamming similarity: $\|v\|=1$, and for two plans $w,w'$ the inner
+product $\ip{v(w)}{v(w')}$ equals the fraction of steps on which they agree.
+\end{corollary}
+
+\paragraph{Why geometric frequencies fail.} With $\omega_k=\theta^{-2k/D}$ and a random orthonormal basis, most channels barely
+rotate between neighbouring steps. The same symbol at steps $t$ and $t+1$ then overlaps by up to about $0.95$. Cross-talk
+adds coherently and does not average out as $1/\sqrt D$. Raising $D$ does not repair this (Figure~\ref{fig:theorem}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig1_theorem1_recovery.png}
+\caption{Recovery against plan length $T$ and dimension $D$. The exact code recovers every tested plan. Geometric schedules
+recover 38--59\% of symbols and almost no complete plan. Two of the four tested values of $\theta$ are drawn.}
+\label{fig:theorem}
+\end{figure}
+
+\section{From code vector to language model}
+A two-layer network maps $v$ to the embedding width of the model. Its output is rescaled to the mean norm of the
+token embeddings and inserted as one extra token. The network is trained together with a rank-16 LoRA on the answer
+tokens; a small divergence term between true and corrupted plans keeps the model from ignoring the token. All models are
+Qwen2.5-Coder-0.5B-Instruct unless stated otherwise.
+
+\paragraph{Can the model read it?} With 12-move plans and 512 unseen plans, the true token gives 100\% correct answers.
+A zeroed token, a random token and no token give 0\%, as they must, because those arms never see the plan. The same plan
+written as text also gives 100\% and needs fewer training steps (about 150 against about 1{,}000). The measured saving is
+11 prompt tokens.
+
+\section{Planning benchmarks with controls}
+Here nobody gives the model a plan. A small recurrent proposer and an evolutionary search over packed plans look for one
+with a rule checker, and the language model writes out the best plan found.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrrrr}
+\toprule
+ & Grid $8{\times}8$ & \multicolumn{4}{c}{PPNL}\\
+\cmidrule(lr){3-6}
+Arm & & $6{\times}6$ & $5{\times}5$ & $7{\times}7$ & 6--11 obst.\\
+\midrule
+Direct answer & 3.5 & 88.0 & 87.2 & 69.1 & 63.7\\
+Text chain of thought & 35.5 & 91.9 & 91.6 & 89.8 & 70.5\\
+BitWalk: search + soft token & 97.3 & 99.3 & 99.2 & 97.5 & 94.9\\
+Control: same search, no LLM & 97.1 & 99.6 & 99.4 & 100.0 & 96.1\\
+Control: same search, plan as text & 96.7 & 99.6 & 99.4 & 100.0 & 96.1\\
+\bottomrule
+\end{tabular}
+\caption{Puzzles solved (\%). Grid: 512 unseen puzzles with 16 moves. PPNL: a public benchmark, trained on $6{\times}6$ maps only.}
+\label{tab:planning}
+\end{table}
+
+Table~\ref{tab:planning} shows the pattern of the whole paper. Search with a rule checker helps the small model a great
+deal. The two controls show where the gain comes from: the search alone, with no language model, is as good, and so is the
+plan written as text. Breadth-first search solves every grid puzzle.
+
+\paragraph{Sokoban.} On 1{,}000 public Boxoban test levels the model alone solves 0.1\% directly and 0.2\% with chain of thought. The
+search alone solves 39.6\%, the search with a text plan 38.9\%, and the search with a soft token 22.7\%, because the model
+copies only 51.2\% of these long plans exactly. We then joined all parts in one solver and trained them further. Reading
+practice on random routes raised exact copies from 58.3\% to 85.7\% and solved levels from 24.3\% to 33.6\%. Reinforcement
+learning of the proposer lowered its validation score from 40.0\% to at most 29.0\%, so it was discarded. Reinforcement
+learning of the model gave 34.2\%, almost no change, and taught it to add moves after the plan, which the reward ignores.
+The joined solver never exceeds its own search (37.8--39.1\%).
+
+\section{A unified engine for longer plans}
+\label{sec:engine}
+One integer holds 32 moves. The engine goes further in three steps. (1) \emph{Sketch}: between the start and goal
+vectors it draws 64 rough routes through three waypoints and keeps the route whose weakest step makes the most cosine
+progress, minus a penalty for similarity to waypoints that failed before. (2) \emph{Refine}: each segment gets exact
+moves, which a rule checker replays at once. A failed segment is banned by its integer code and only that part of the
+sketch is drawn again; verified segments stay. (3) \emph{Write}: the model receives the prompt, one sketch token for every
+four segments, a 3--5 token text anchor with the exact names, and one refinement token per segment.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{Pass@1 after training steps} & Plan copied & \\
+Arm & 1{,}200 & 8{,}000 & exactly & Tokens\\
+\midrule
+Base model, direct answer & 0.0 & 0.0 & -- & 606\\
+Base model + chain of thought & 0.0 & 0.0 & -- & 629\\
+Search alone, no language model$^*$ & 0.0 & 0.0 & 100.0 & 0\\
+One integer, 31 moves$^*$ & 0.0 & 0.0 & 96.9 & 108\\
+Engine, soft tokens only & 0.0 & 52.3 & 57.0 & 126\\
+Engine, soft tokens + text anchors & 0.0 & 57.0 & 64.6 & 130\\
+Control: same search, plan as text & 91.4 & 91.4 & 100.0 & 164\\
+\bottomrule
+\end{tabular}
+\caption{Python functions that drive a named robot through a $20{\times}20$ maze in 36--48 moves; 128 unseen tasks. Values in \%, except tokens. Copies and tokens
+are from the longer run. The text arm trained for a third of the steps shown; the two base-model arms always for 600. $^*$0\% by construction: a search writes no Python, and 31
+moves cannot cover the route.}
+\label{tab:long}
+\end{table}
+
+The engine does carry plans beyond 32 moves into the model, but only after long training (Table~\ref{tab:long}). With
+1{,}200 steps no latent arm solved a task, while the text arm already solved 91.4\% after 400 steps. With 8{,}000 steps on
+fresh mazes the soft tokens reach 52.3\% and, with text anchors, 57.0\%. The anchors are not shown to help: the difference of 4.7 points has a 95\%
+interval from $-5.5$ to $+15.6$, and every trained arm already gets the names right. Text stays 34.4 points ahead ($25.8$ to $43.0$); the
+latent arms save 34 of its 164 tokens. The search finds a verified plan for 88.3\% of the tasks, 1.13 times the shortest
+length on average. It is random and drawn anew for each arm, so this share moves by a few points between arms. Breadth-first search over the whole maze
+finds every route.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Arm & Novel & Reaches goal & Shared squares\\
+\midrule
+Base model, asked for a different approach & 0.8 & 9.4 & 80\\
+Model trained with text reasoning, sampled again & 67.2 & 90.6 & 32\\
+BitWalk without a ban & 75.8 & 100.0 & 44\\
+BitWalk + subtractive grader & 93.0 & 93.0 & 35\\
+Control: BitWalk + ``not the same route'' check & 100.0 & 100.0 & 47\\
+\bottomrule
+\end{tabular}
+\caption{Finding a second route after the first is banned; 128 unseen maps with several shortest routes.}
+\label{tab:novel}
+\end{table}
+
+The subtractive grader lowers the score of plans that resemble the banned one. It raises novel answers from 75.8\%
+to 93.0\% (Table~\ref{tab:novel}), but a one-line check that rejects the identical route reaches 100\%. The grader does find
+routes that share fewer squares with the banned one (35\% against 47\%); the model then writes some of these less usual
+routes wrongly. A novel answer here is another route on a small map, not a new idea.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=.92\linewidth]{fig4_unified_engine.png}
+\caption{The two benchmarks of the unified engine. Gray bars are controls.}
+\end{figure}
+
+\section{Weight sliders and fixed-size context}
+A slider adapter adds $U\operatorname{diag}(s)V^\top$ to a frozen weight matrix. $U$ and $V$ are random orthonormal
+matrices and stay fixed; only the 32 numbers $s$ change. We adapt two matrices in each layer. For a plan, a small network per matrix computes
+its sliders; for long contexts, one recurrent state of 32 numbers sets them.
+
+\paragraph{Plan channel.} On 128 unseen 12-move plans the sliders with LoRA reach 96.9\% and the soft token with LoRA
+100.0\%. Without LoRA they reach 18.0\% and 14.1\%. The sliders need fewer trained numbers (0.89M against 1.18M) but more
+storage (25.5 against 4.5~MB), more steps to reach 95\% (1{,}200 against 900) and more time per answer (228 against 190~ms).
+
+\paragraph{Long context.} Rules in the first 512-token chunk (``The code for red is 7.'') are asked for at the end of the text. The recurrent
+arm carries only 32 numbers from chunk to chunk. With one rule it answers 100.0\% of 128 questions at every length up to
+16{,}384 tokens, eight times its longest training text, while its peak GPU memory stays at 1{,}028~MB. A full key-value cache
+grows from 1{,}034 to 1{,}774~MB. With four rules the recurrent arm falls to 32.0--41.4\% (chance is 10\%), about what remembering
+one rule of the four would give, and the cache still answers 100.0\%, even without any training. Without memory the
+answers stay near chance. A first version, trained on four rules from the start, stayed at chance; these numbers come from a second version that
+starts with one rule in 64 tokens and grows to four rules in 2{,}048. The state is therefore a working memory of constant size, but
+a very small one. Reading 16{,}384 tokens takes about as long in both arms (453 and 539~ms).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=.92\linewidth]{fig3_context_vram.png}
+\caption{Memory and rule retention against context length. The recurrent arm keeps 32 numbers between 512-token chunks. Lines are for four rules; with one rule the recurrent arm scores 100\% at every length.}
+\end{figure}
+
+\section{Tasks without a rule checker}
+Mathematics, story writing and GPU kernels offer nothing to search against, so the proposer must guess a plan. On MATH-500
+the normal model solves 8.6\%, plain fine-tuning 8.6\% and BitWalk 6.8\%; a plan taken from another problem gives 8.8\%. In
+blind comparisons of 300 stories, BitWalk beats the normal model 72.0\% of the time and plain fine-tuning does so 78.3\% of
+the time. Stories with the right plan win only 44.5\% against stories with another prompt's plan. On 200 held-out KernelBook modules the normal model writes 1.0\% working Triton kernels, plain fine-tuning 10.0\% and
+BitWalk 11.5\% (difference 1.5 points, 95\% interval $-3.0$ to $+6.0$). A plan from the answer key gives 10.0\%, so the plan
+is not shown to help. No arm solved any of 100 KernelBench level-1 tasks.
+
+\section{Limitations}
+All results use one seed and, except for the writing judge, one 0.5B model. The mazes, grids and name-the-robot tasks are
+synthetic and have cheap exact solvers. Text plans were about as good or better wherever we compared them. We found no evidence
+that the method improves the reasoning of the model itself: it moves a plan into the model, and a checker finds the plan.
+
+\section{Conclusion}
+A plan of 32 two-bit moves fits exactly in one vector, and a small language model can read it from one soft token. Plans
+from a verified search make the model much better at puzzles, but the search deserves the credit, and plain text carries
+the plan equally well, and better when plans are long.
+
+\end{document}
