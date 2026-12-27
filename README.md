@@ -159,6 +159,23 @@ KernelBench task. BitWalk did not improve maths. In writing it beats the untrain
 a plan made for another prompt does as well (about even in direct comparisons). The gain is from training, not from the plan.
 The writing judge is a 4B model that picks the story matching the prompt 73.5% of the time.
 
+**Long-horizon planning: Tower of Hanoi** (`results/long_horizon.md`). A small planner proposes 15 moves, one int64 carries
+them to the LLM, the rules play them, and the loop plans again. The rules only tell legal from illegal, not whether a move
+helps. Training uses 3 to 10 disks. Share of 16 starts solved per size:
+
+| Arm | 8 disks (255 moves) | 9 (511) | 10 (1,023) | 11 (2,047) | 12 (4,095) | 14 (16,383) |
+|---|---:|---:|---:|---:|---:|---:|
+| LLM plans alone, one try | 75% | 50% | 19% | 0% | 0% | 0% |
+| LLM plans alone, 8 tries and a vote | 88% | 81% | 19% | 12% | 6% | 0% |
+| BitWalk: planner + soft token + LLM | 100% | 100% | 100% | 100% | 100% | 100% |
+| Control: same planner, plan as text | 100% | 100% | 100% | 100% | 100% | 100% |
+| Control: same planner, no LLM | 100% | 100% | 100% | 100% | 100% | 100% |
+
+The loop runs over 16,000 moves without an error, always on the shortest route. The planner deserves the credit: it learned
+from perfect solutions of this one puzzle, and it scores the same without the LLM. The LLM only copies the plan, so this is
+not latent reasoning. A simple known rule also solves every size. In a first run the planner failed at 12 disks because it
+had always seen empty slots in front of the disks (`results/long_horizon_no_spare_slots.md`); two spare slots fixed that.
+
 **Overall.** Search with a rule checker makes a small model far better at puzzles. The soft token carries the plan to
 the model, but nothing here shows it beats writing the plan as text, or that it makes the model reason better.
 
@@ -177,6 +194,7 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_hybrid_sketch_extension.py --read_steps 8000 --out results/hybrid_sketch_extension_long
 .venv/bin/python scripts/bench_novelty_discovery.py    # needs the PPNL run above
 .venv/bin/python scripts/bench_hypernet_and_context.py
+.venv/bin/python scripts/bench_long_horizon.py    # ~70 min
 .venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results
 ```
 

@@ -255,6 +255,19 @@ a very small one. Reading 16{,}384 tokens takes about as long in both arms (453 
 \caption{Memory and rule retention against context length. The recurrent arm keeps 32 numbers between 512-token chunks. Lines are for four rules; with one rule the recurrent arm scores 100\% at every length.}
 \end{figure}
 
+\section{Long horizons}
+Tower of Hanoi with $n$ disks needs $2^n-1$ moves from the classic start. We plan 15 moves at a time: a small recurrent planner proposes 64 chunks, a
+majority vote picks one legal chunk, one integer carries it to the language model, the rules play what the model writes, and
+the loop repeats. The rules report only whether moves are legal and whether the puzzle is solved. Planner and models train on shortest solutions
+from random states of 3 to 10 disks; we test 16 starts per size.
+
+With the planner, every start is solved up to 14 disks (16{,}383 moves), always on the shortest route, and all chunks are copied exactly.
+The same language model planning for itself, with eight tries and a vote, solves 88\% at 8 disks, 19\% at 10 and
+none at 14. The planner deserves the credit: without the language model, or with the plan as text, the result is the same 100\%. It
+learned this one puzzle from perfect solutions, and a simple recursive rule solves every size. In a first run the planner failed
+at 12 disks because its input then had no empty slot in front, which it had always seen in training; two spare slots fixed this.
+The result shows reliable execution of long plans, not general planning or reasoning inside the language model.
+
 \section{Tasks without a rule checker}
 Mathematics, story writing and GPU kernels offer nothing to search against, so the proposer must guess a plan. On MATH-500
 the normal model solves 8.6\%, plain fine-tuning 8.6\% and BitWalk 6.8\%; a plan taken from another problem gives 8.8\%. In
