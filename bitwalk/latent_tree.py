@@ -10,6 +10,7 @@ from torch import Tensor, nn
 
 from .bridge import BitWalkSoftTokenBridge
 from .codec import RoPEBitWalkCodec
+from .swarm import SubtractiveMatrixGrader
 
 
 class LatentValueHead(nn.Module):
@@ -34,7 +35,7 @@ class ThoughtQuantizerHead(nn.Module):
         self.steps, self.temperature = steps, temperature
         self.out = nn.Linear(d_llm, 4 * steps)
 
-    def forward(self, hidden: Tensor, samples: int) -> tuple[Tensor, Tensor]:
+    def forward(self, hidden: Tensor, samples: int, greedy_first: bool = False) -> tuple[Tensor, Tensor]:
         """(n, d_llm) -> one-hot symbols (n, samples, T, 4) and the mean entropy."""
         # Normalised and tripled so that the choices outweigh the noise from the start; without it nothing was learned.
         logits = 3 * self.out(F.layer_norm(hidden.float(), hidden.shape[-1:])).unflatten(-1, (self.steps, 4))
@@ -44,7 +45,10 @@ class ThoughtQuantizerHead(nn.Module):
             soft = many.softmax(-1)
             hard = F.one_hot(many.argmax(-1), 4).to(logits.dtype) + soft - soft.detach()
         else:
-            hard = F.gumbel_softmax(many, self.temperature, hard=True)
+            # The temperature of gumbel_softmax only shapes gradients; dividing the logits is what tames the draws.
+            hard = F.gumbel_softmax(many / self.temperature if greedy_first else many, self.temperature, hard=True)
+            if greedy_first:
+                hard = torch.cat([F.one_hot(many[:, :1].argmax(-1), 4).to(hard.dtype), hard[:, 1:]], 1)
         return hard, -(logp.exp() * logp).sum(-1).mean()
 
 
@@ -62,16 +66,19 @@ class BitWalkTreeReasoner(nn.Module):
     """Per tick: draw ``branches`` thoughts, score them as value - alpha * likeness to rejected ones, keep ``width``.
 
     ``branches=1`` is a single path. ``quantize=False`` feeds back free vectors instead of int64 codes (Coconut).
+    ``greedy_first=True`` searches around a trained single path: the first draw of every beam is the noise-free thought,
+    and likeness to rejected thoughts is judged by ``SubtractiveMatrixGrader``, which protects the surviving ones.
     """
 
     def __init__(self, embedding: Tensor, ticks: int = 4, branches: int = 8, width: int = 2, quantize: bool = True,
-                 d: int = 256, steps: int = 16, temperature: float = 0.8, alpha: float = 0.5):  # fmt: skip
+                 d: int = 256, steps: int = 16, temperature: float = 0.8, alpha: float = 0.5, greedy_first: bool = False):  # fmt: skip
         super().__init__()
         if branches > 1 and not quantize:
             raise ValueError("only int64 thoughts can branch")
         if branches % width:
             raise ValueError("branches must be a multiple of width")
         self.ticks, self.branches, self.width, self.alpha = ticks, branches, width, alpha
+        self.greedy_first = greedy_first
         self.codec = RoPEBitWalkCodec(d, steps) if quantize else None
         self.head = ThoughtQuantizerHead(embedding.shape[1], steps, temperature) if quantize else nn.Linear(embedding.shape[1], d)
         self.value = LatentValueHead(d)
@@ -82,16 +89,16 @@ class BitWalkTreeReasoner(nn.Module):
         """Vectors (n, samples, d), their int64 codes and the entropy."""
         if self.codec is None:
             return self.head(hidden.float())[:, None], None, hidden.new_zeros(())
-        hard, entropy = self.head(hidden, samples)
+        hard, entropy = self.head(hidden, samples, self.greedy_first)
         v = hard.flatten(-2) @ self.codec.atoms.flatten(0, 1) / self.codec.steps**0.5
         return v, self.codec.pack_int64(hard.argmax(-1)), entropy
 
     def think(self, lm: nn.Module, prompt: Tensor, ticks: int | None = None, pick_at_random: bool = False,
-              hide: int = 0) -> Thoughts:  # fmt: skip
+              hide: int = 0, keep_greedy: bool = False) -> Thoughts:  # fmt: skip
         """Thinks after ``prompt`` (n, L), whose rows must have equal length.
 
         The last ``hide`` prompt tokens can be seen only while the first thought is made, so what they say must
-        travel through the thoughts.
+        travel through the thoughts. ``keep_greedy`` never drops the path of first draws.
         """
         ticks = self.ticks if ticks is None else ticks
         n, width, first = len(prompt), 1, torch.arange(len(prompt), device=prompt.device)[:, None]
@@ -100,7 +107,7 @@ class BitWalkTreeReasoner(nn.Module):
         seen_by_all = torch.ones_like(prompt)
         if ticks and hide:
             seen_by_all[:, -hide:] = 0
-        rejected, values, paths, entropy = [], [], [], hidden.new_zeros(()).float()
+        kept, rejected, values, paths, entropy = None, [], [], [], hidden.new_zeros(()).float()
         for tick in range(ticks):
             each = self.branches // width
             v, codes, h = self._candidates(hidden[:, 0], each)
@@ -111,10 +118,17 @@ class BitWalkTreeReasoner(nn.Module):
                 value = self.value(seen)
                 score = torch.rand_like(value) if pick_at_random else value.detach()
                 if rejected and not pick_at_random:
-                    score = score - self.alpha * (seen @ torch.cat(rejected, 1).mT).amax(-1).clamp(min=0)
+                    bad = torch.cat(rejected, 1)
+                    if self.greedy_first:
+                        like = torch.stack([SubtractiveMatrixGrader(*x[:2]).penalty(x[2]) for x in zip(kept, bad, seen)])
+                    else:
+                        like = (seen @ bad.mT).amax(-1).clamp(min=0)
+                    score = score - self.alpha * like
                 beam = torch.arange(width * each, device=v.device) // each
                 twin = (codes[:, :, None] == codes[:, None]) & (beam[:, None] == beam)
                 score = score - 1e4 * twin.tril(-1).any(-1)  # a second copy of a thought explores nothing
+                if keep_greedy:
+                    score[:, 0] = torch.inf
                 order = score.argsort(-1, descending=True)
                 keep = order[:, : self.width]
                 rejected.append(seen[first, order[:, self.width :]])
@@ -123,6 +137,7 @@ class BitWalkTreeReasoner(nn.Module):
                 values, paths = ([x[first, keep // each] for x in xs] for xs in (values, paths))  # follow the survivors
                 v, codes, width = v[first, keep], codes[first, keep], self.width
                 values.append(value[first, keep])
+                kept = v.detach()
             if codes is not None:
                 paths.append(codes.view(n, width))
             soft = self.bridge(v.reshape(n * width, -1)).to(hidden.dtype)

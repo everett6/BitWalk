@@ -84,6 +84,20 @@ def test_a_hidden_question_can_travel_only_through_the_thoughts(lm, hide):
     assert same == ((True, True) if hide else (False, False))
 
 
+def test_search_around_a_trained_path_keeps_that_path(lm):
+    weight = lm.model.embed_tokens.weight
+    path = BitWalkTreeReasoner(weight, branches=1, width=1).eval()
+    tree = BitWalkTreeReasoner(weight, greedy_first=True).eval()
+    tree.load_state_dict(path.state_dict())
+    with torch.no_grad():
+        alone = path.think(lm, PROMPT).paths[:, 0]
+        for at_random in (False, True):
+            both = tree.think(lm, PROMPT, pick_at_random=at_random, keep_greedy=True).paths
+            assert both[:, 0].equal(alone) and (both[:, 1] != alone).any()
+        tree.head.temperature = 1e-6  # no exploration left
+        assert (tree.think(lm, PROMPT).paths == alone[:, None]).all()
+
+
 def test_single_path_is_greedy_when_testing_and_free_vectors_have_no_code(lm):
     path = BitWalkTreeReasoner(lm.model.embed_tokens.weight, branches=1, width=1).eval()
     assert path.think(lm, PROMPT).paths.equal(path.think(lm, PROMPT).paths)
