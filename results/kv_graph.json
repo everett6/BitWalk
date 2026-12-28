@@ -1,0 +1,269 @@
+{
+  "args": {
+    "model_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+    "k": 8,
+    "steps": 6000,
+    "graph_steps": 3000,
+    "tokens": 4096,
+    "n_streams": 128,
+    "seed": 0,
+    "out": "results/kv_graph"
+  },
+  "results": {
+    "Full KV cache, no training": {
+      "first": {
+        "1": 1.0,
+        "4": 1.0,
+        "8": 0.9921875
+      },
+      "spread": {
+        "1": 1.0,
+        "4": 0.9765625,
+        "8": 0.9765625
+      },
+      "memory_mb": 192.0,
+      "vram_mb": 1765.64013671875,
+      "read_ms": 477.11266900296323,
+      "query_ms": 31.235659000230953
+    },
+    "KV node graph, no edges": {
+      "first": {
+        "1": 1.0,
+        "4": 0.9921875,
+        "8": 0.859375
+      },
+      "spread": {
+        "1": 1.0,
+        "4": 1.0,
+        "8": 0.9921875
+      },
+      "memory_mb": 3.375,
+      "vram_mb": 1049.314453125,
+      "read_ms": 380.805861990666,
+      "query_ms": 12.933051999425516
+    },
+    "KV node graph + BitWalk edges": {
+      "first": {
+        "1": 0.953125,
+        "4": 0.8984375,
+        "8": 0.6484375
+      },
+      "spread": {
+        "1": 0.921875,
+        "4": 0.96875,
+        "8": 0.8984375
+      },
+      "memory_mb": 3.375,
+      "vram_mb": 1049.314453125,
+      "read_ms": 387.801007978851,
+      "query_ms": 13.216358987847343
+    },
+    "Control: same graph, random nodes": {
+      "first": {
+        "1": 0.1640625,
+        "4": 0.171875,
+        "8": 0.1015625
+      },
+      "spread": {
+        "1": 0.09375,
+        "4": 0.109375,
+        "8": 0.0859375
+      },
+      "memory_mb": 3.375,
+      "vram_mb": 1055.16845703125,
+      "read_ms": 400.59925700188614,
+      "query_ms": 14.227962004952133
+    },
+    "Recurrent sliders, 32 numbers": {
+      "first": {
+        "1": 1.0,
+        "4": 0.3046875,
+        "8": 0.2734375
+      },
+      "spread": {
+        "1": 1.0,
+        "4": 0.3671875,
+        "8": 0.265625
+      },
+      "memory_mb": 0.00048828125,
+      "vram_mb": 1033.65771484375,
+      "read_ms": 450.4284349968657,
+      "query_ms": 13.091653992887586
+    },
+    "Control: no memory": {
+      "first": {
+        "1": 0.0859375,
+        "4": 0.09375,
+        "8": 0.125
+      },
+      "spread": {
+        "1": 0.15625,
+        "4": 0.0703125,
+        "8": 0.125
+      },
+      "memory_mb": 0.0,
+      "vram_mb": 1014.73583984375,
+      "read_ms": 0.003927998477593064,
+      "query_ms": 11.247868998907506
+    }
+  },
+  "train_log": {
+    "KV node graph, no edges": [
+      {
+        "step": 300,
+        "loss": 0.0854,
+        "seconds": 51
+      },
+      {
+        "step": 600,
+        "loss": 0.0079,
+        "seconds": 111
+      },
+      {
+        "step": 900,
+        "loss": 0.0186,
+        "seconds": 173
+      },
+      {
+        "step": 1200,
+        "loss": 0.0285,
+        "seconds": 238
+      },
+      {
+        "step": 1500,
+        "loss": 0.0297,
+        "seconds": 302
+      },
+      {
+        "step": 1800,
+        "loss": 0.0096,
+        "seconds": 368
+      },
+      {
+        "step": 2100,
+        "loss": 0.0087,
+        "seconds": 436
+      },
+      {
+        "step": 2400,
+        "loss": 0.0267,
+        "seconds": 504
+      },
+      {
+        "step": 2700,
+        "loss": 0.0339,
+        "seconds": 572
+      },
+      {
+        "step": 3000,
+        "loss": 0.0213,
+        "seconds": 638
+      }
+    ],
+    "KV node graph + BitWalk edges": [
+      {
+        "step": 300,
+        "loss": 0.0423,
+        "seconds": 50
+      },
+      {
+        "step": 600,
+        "loss": 0.0224,
+        "seconds": 110
+      },
+      {
+        "step": 900,
+        "loss": 0.0585,
+        "seconds": 174
+      },
+      {
+        "step": 1200,
+        "loss": 0.0341,
+        "seconds": 239
+      },
+      {
+        "step": 1500,
+        "loss": 0.0789,
+        "seconds": 305
+      },
+      {
+        "step": 1800,
+        "loss": 0.0872,
+        "seconds": 373
+      },
+      {
+        "step": 2100,
+        "loss": 0.2866,
+        "seconds": 442
+      },
+      {
+        "step": 2400,
+        "loss": 0.0703,
+        "seconds": 513
+      },
+      {
+        "step": 2700,
+        "loss": 0.1022,
+        "seconds": 582
+      },
+      {
+        "step": 3000,
+        "loss": 0.0923,
+        "seconds": 652
+      }
+    ],
+    "Recurrent sliders, 32 numbers": [
+      {
+        "step": 600,
+        "loss": 1.2221,
+        "seconds": 113
+      },
+      {
+        "step": 1200,
+        "loss": 0.7532,
+        "seconds": 249
+      },
+      {
+        "step": 1800,
+        "loss": 0.8093,
+        "seconds": 390
+      },
+      {
+        "step": 2400,
+        "loss": 0.9763,
+        "seconds": 534
+      },
+      {
+        "step": 3000,
+        "loss": 1.0733,
+        "seconds": 684
+      },
+      {
+        "step": 3600,
+        "loss": 1.2155,
+        "seconds": 834
+      },
+      {
+        "step": 4200,
+        "loss": 1.2707,
+        "seconds": 985
+      },
+      {
+        "step": 4800,
+        "loss": 1.1689,
+        "seconds": 1134
+      },
+      {
+        "step": 5400,
+        "loss": 1.1548,
+        "seconds": 1282
+      },
+      {
+        "step": 6000,
+        "loss": 1.1443,
+        "seconds": 1430
+      }
+    ]
+  },
+  "model_mb": 992.26318359375
+}

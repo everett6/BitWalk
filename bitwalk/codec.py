@@ -9,6 +9,7 @@ import torch
 from torch import Tensor, nn
 
 DOWN, UP, NEXT, COMMIT = range(4)
+HALT = 3  # in codecs with ``halt=True``
 
 CODEBOOKS: dict[str, tuple[str, str, str, str]] = {
     "AST": ("DOWN", "UP", "NEXT", "COMMIT"),
@@ -30,17 +31,22 @@ class RoPEBitWalkCodec(nn.Module):
             differ by ``d`` are exact negatives; if T divides d they are the same step, so ``4T <= 2d`` works.
         theta: the original design, ``theta ** (-2k / d)`` with a random orthonormal basis. Neighbouring
             steps overlap heavily, so argmax decoding is lossy. Kept for comparison.
+
+    With ``halt=True`` walks have up to ``steps`` moves: symbol 3 ends the walk, later steps are left out of the sum, and
+    the code is scaled by the steps in use, ``1/sqrt(t_stop + 1)``. It keeps unit length, so short walks get stronger steps.
     """
 
-    def __init__(self, d: int = 256, steps: int = 32, mode: str = "exact", theta: float = 50.0):
+    def __init__(self, d: int = 256, steps: int = 32, mode: str = "exact", theta: float = 50.0, halt: bool = False):
         super().__init__()
         if d % 2 or not 1 <= steps <= 32:
             raise ValueError("d must be even and steps must be in 1..32")
         if mode not in ("exact", "theta"):
             raise ValueError(f"unknown mode {mode!r}")
+        if halt and mode != "exact":
+            raise ValueError("halt needs exact mode")
         if mode == "exact" and 4 * steps > (d if d % steps else 2 * d):
             raise ValueError(f"exact mode needs 4 * steps <= d (2 * d if steps divides d), got steps={steps}, d={d}")
-        self.d, self.steps, self.mode, self.theta = d, steps, mode, theta
+        self.d, self.steps, self.mode, self.theta, self.halt = d, steps, mode, theta, halt
         half = d // 2
         k = torch.arange(half, dtype=torch.float64)
         if mode == "exact":
@@ -74,10 +80,15 @@ class RoPEBitWalkCodec(nn.Module):
     def encode(self, paths: Tensor, length: int | None = None) -> Tensor:
         """(...) int64 -> (..., d) float32. ``length`` encodes only the first moves (a path prefix)."""
         with torch.autocast(paths.device.type, enabled=False):
-            onehot = nn.functional.one_hot(self.unpack_int64(paths), 4).to(self.atoms.dtype)
+            symbols, used = self.unpack_int64(paths), self.steps
+            onehot = nn.functional.one_hot(symbols, 4).to(self.atoms.dtype)
+            if self.halt:
+                active = ~after_halt(symbols)
+                onehot = onehot * active[..., None]
+                used = active.sum(-1, keepdim=True)
             if length is not None:
                 onehot[..., length:, :] = 0
-            return onehot.flatten(-2) @ self.atoms.flatten(0, 1) / math.sqrt(self.steps)
+            return onehot.flatten(-2) @ self.atoms.flatten(0, 1) / used**0.5
 
     def scores(self, v: Tensor) -> Tensor:
         """(..., d) -> (..., T, 4) matched-filter scores <R_t^T v, u_c>."""
@@ -85,8 +96,9 @@ class RoPEBitWalkCodec(nn.Module):
             return (v.float() @ self.atoms.flatten(0, 1).T).unflatten(-1, (self.steps, 4))
 
     def decode(self, v: Tensor) -> Tensor:
-        """(..., d) -> (...) int64 path."""
-        return self.pack_int64(self.scores(v).argmax(-1))
+        """(..., d) -> (...) int64 path. With ``halt``, every step after the first HALT reads as HALT."""
+        symbols = self.scores(v).argmax(-1)
+        return self.pack_int64(symbols.masked_fill(after_halt(symbols), HALT) if self.halt else symbols)
 
     def decode_symbols_to_text(self, paths: Tensor, domain: str = "AST") -> list[str]:
         """Readable move names for a batch of packed paths."""
@@ -110,6 +122,12 @@ class RoPEBitWalkCodec(nn.Module):
         t = torch.arange(self.steps, device=a.device)
         mask = self.pack_int64(((t >= cuts[..., :1]) & (t < cuts[..., 1:])) * 3)
         return (a & mask) | (b & ~mask)
+
+
+def after_halt(symbols: Tensor) -> Tensor:
+    """(..., T) -> (..., T) bool: steps that come after the first HALT."""
+    stop = (symbols == HALT).int()
+    return stop.cumsum(-1) - stop > 0
 
 
 def validate_trace(symbols: Tensor, domain: str = "AST") -> Tensor:

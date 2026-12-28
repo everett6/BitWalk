@@ -325,3 +325,15 @@ def test_evolution_finds_the_goal():
     grader = SubtractiveMatrixGrader(codec.encode(goal))
     best = evolve(codec, codec.random_paths(256), grader, generations=40)
     assert best[0] == goal[0]
+
+
+def test_halt_codec_drops_everything_after_the_stop():
+    codec = RoPEBitWalkCodec(d=256, steps=32, halt=True)
+    symbols = torch.randint(0, 3, (500, 32))
+    stop = torch.randint(0, 33, (500,))  # 32: no HALT at all
+    late = torch.arange(32) >= stop[:, None]
+    noisy = torch.where(torch.arange(32) == stop[:, None], 3, symbols)  # random moves after the HALT
+    clean = codec.pack_int64(symbols.masked_fill(late, 3))
+    v = codec.encode(codec.pack_int64(noisy))
+    assert v.equal(codec.encode(clean)) and codec.decode(v).equal(clean)
+    assert torch.allclose(v.norm(dim=-1), torch.ones(500), atol=1e-5)
