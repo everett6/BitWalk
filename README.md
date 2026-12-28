@@ -3,6 +3,8 @@
 Packs a plan of up to 32 two-bit moves into one `int64`, embeds it with rotary superposition, and feeds it to a
 language model as a single soft token.
 
+![A planner or the model itself fills an int64; codec and bridge turn it into one soft token](results/figures/architecture.png)
+
 ## Setup
 
 ```bash
@@ -29,6 +31,28 @@ the `bwrap` program (package `bubblewrap`).
 full paths at D=256, T=32. Low θ makes neighbouring steps nearly identical, so cross-talk adds up instead of averaging
 out. The default `mode="exact"` spaces frequencies evenly and uses basis vectors that are rotations of each other. It
 recovers 100% of paths in every tested setting, and is lossless if `4T <= D`, or `4T <= 2D` with T dividing D. Use `mode="theta"` for the original.
+
+**Walks that may stop** (`RoPEBitWalkCodec(halt=True)`, `results/variable_halt.md`). Symbol `11` becomes HALT, and all steps after it are zeroed. The exact codec had no cross-talk
+to remove; the gain is a stronger signal per move. After noise of 0.06 per number, all moves are read back in:
+
+| Codec | 4 moves | 16 moves | 28 moves |
+|---|---:|---:|---:|
+| 32 mandatory moves | 82.6% | 45.8% | 25.4% |
+| HALT, unused steps zeroed | 100.0% | 91.0% | 35.1% |
+
+On 512 unseen grid puzzles with shortest solutions of 4 to 28 moves, each search checks 2,560 walks:
+
+| Arm | Goal reached | Stops on the goal | Average moves | Leaves the goal or crashes after reaching it |
+|---|---:|---:|---:|---:|
+| Fixed 32 moves | 64.6% | 0.2% | 32.0 | 99.7% |
+| HALT + 0.01 penalty per step | 43.2% | 43.2% | 9.4 | 0.0% |
+| Control: HALT, no penalty | 53.9% | 52.5% | 13.8 | 2.5% |
+| Control: HALT + penalty, unused steps not zeroed | 43.2% | 43.2% | 7.3 | 0.0% |
+| Control: plain shortest-path search | 100.0% | 100.0% | 15.8 | 0.0% |
+
+HALT removes the wandering after the goal, but **reaches it less often**, and the step penalty makes that worse: on puzzles of 21-28 moves
+it solves 4.4%, against 21.3% with fixed walks. Zeroing changes nothing here because the LLM already copies every plan that the search
+solves. The same searches without the LLM solve exactly as many puzzles.
 
 **Phase 1 ablation** (`results/paper1_ablation.md`). Qwen2.5-Coder-0.5B, 12-move plans, 512 unseen plans, one seed.
 
@@ -143,6 +167,24 @@ The memory stays constant, and one rule survives eight times the longest trainin
 one of them. The first version, trained on four rules from the start, stayed at chance
 (`results/hypernet_and_context_no_schedule.md`); this one starts with one short rule and grows.
 
+**Key-value node graph** (`bitwalk/kv_graph.py`, `results/kv_graph.md`). A learned gate keeps 8 key-value pairs of each 512-token
+chunk, plus the first token. With edges, 2-bit relations between chunks are added to the stored keys and values. 16,384 tokens, 128 streams per number; chance
+is 10%. "Start": all rules in the first chunk. "Spread": anywhere in the text.
+
+| Memory | 1 rule, start / spread | 4 rules, start / spread | 8 rules, start / spread | Memory size | Peak VRAM |
+|---|---:|---:|---:|---:|---:|
+| Full KV cache, no training | 100.0% / 100.0% | 100.0% / 97.7% | 99.2% / 97.7% | 192 MB | 1,766 MB |
+| Node graph, no edges | 100.0% / 100.0% | 99.2% / 100.0% | 85.9% / 99.2% | 3.4 MB | 1,049 MB |
+| Node graph + BitWalk edges | 95.3% / 92.2% | 89.8% / 96.9% | 64.8% / 89.8% | 3.4 MB | 1,049 MB |
+| Recurrent sliders, 32 numbers | 100.0% / 100.0% | 30.5% / 36.7% | 27.3% / 26.6% | under 0.01 MB | 1,034 MB |
+| Control: same graph, random nodes | 16.4% / 9.4% | 17.2% / 10.9% | 10.2% / 8.6% | 3.4 MB | 1,055 MB |
+| Control: no memory | 8.6% / 15.6% | 9.4% / 7.0% | 12.5% / 12.5% | 0 | 1,015 MB |
+
+Picking nodes works: the graph keeps many rules where the sliders keep one, in 57 times less memory than the full cache. Its weak
+spot is eight rules in one chunk, which must share eight nodes. **The BitWalk edges make it worse**, so use `edges=False`. The task asks for
+single rules, so it gives edges little to do. The graph still grows with the text (0.1 MB per chunk), and peak VRAM includes the model
+(992 MB). The graphs and sliders were trained on this kind of text; the full cache was not trained.
+
 **Maths, writing and GPU kernels.** These have no rule checker to search with, so BitWalk guesses a plan of 31 step types
 learned from training answers. "Fine-tuned" is the same model and data without BitWalk.
 
@@ -158,6 +200,22 @@ On kernels BitWalk is level with fine-tuning (+1.5 points, 95% interval -3.0 to 
 KernelBench task. BitWalk did not improve maths. In writing it beats the untrained model, but so does plain fine-tuning, and
 a plan made for another prompt does as well (about even in direct comparisons). The gain is from training, not from the plan.
 The writing judge is a 4B model that picks the story matching the prompt 73.5% of the time.
+
+**Story arcs chosen with a self-written rubric** (`bitwalk/rubric_planner.py`, `results/open_ended_rubric.md`). The builder writes three criteria for each prompt. A small critic,
+trained on the builder's own grades, scores 64 arcs of up to 16 moves (anchor, escalate, shift, stop); arcs like known clichés lose
+points; the best one becomes one soft token. 128 unseen prompts, judged blind in both orders by the 4B model:
+
+| Comparison | First one wins | 95% interval | 96 stories | 32 dilemmas |
+|---|---:|---:|---:|---:|
+| BitWalk-Rubric vs normal model | 66.8% | 58.6 to 74.6 | 81.2% | 23.4% |
+| BitWalk-Rubric vs plain fine-tuned | 48.8% | 40.2 to 57.4 | 52.1% | 39.1% |
+| BitWalk-Rubric vs wrong plan | 53.1% | 44.5 to 61.7 | 51.0% | 59.4% |
+| Plain fine-tuned vs normal model | 65.6% | 57.0 to 74.2 | 82.3% | 15.6% |
+
+**The goal was to beat both plain fine-tuning and wrong plans, and it does not.** Both intervals include 50%. The model does follow its arc a little:
+31.2% of beats match, against 26.6% for a wrong plan (+4.6 points, 0.6 to 8.6) and 24.4% for plain fine-tuning (+6.7, 3.1 to 10.3).
+The rubric is the weak part: the critic agrees with the builder's own grades on only 55.5% of unseen pairs (chance is 50%). All
+training texts are stories, and on the dilemmas every trained arm we compared with the normal model loses to it. The same 4B model labels the beats and judges.
 
 **Long-horizon planning: Tower of Hanoi** (`results/long_horizon.md`). A small planner proposes 15 moves, one int64 carries
 them to the LLM, the rules play them, and the loop plans again. The rules only tell legal from illegal, not whether a move
@@ -212,7 +270,10 @@ away once the current stage is learned (loss below 0.1). Same chain test, 3,000 
 Two seeds, 256 unseen maps per length; guessing gives 5%. The model now uses its thoughts: with another question's thoughts
 it falls to guessing. Both kinds of thought beat the best no-thinking score of any run (71.2%, above). An `int64` thought
 does as well as a free vector of 256 numbers, not better. Limits: this is one simple made-up task, the script gives the model one
-thought per step, and written thinking also scores 100%. Several things changed at once, so these runs do not show which one matters.
+thought per step, and written thinking also scores 100%. Hiding the question is not what
+makes the difference: with the question left visible (`--show_question`, one seed) the scores are the same, 100.0%, 100% and 6.0%
+(`results/latent_reasoning_question_visible.md`). What is left is the staged schedule, the noise-free choices and the lower rate; these
+were not separated.
 
 Three failures came first. With a fixed schedule and noisy `int64` choices every hidden-thought arm stayed at guessing
 (`results/latent_reasoning_must_use_first_try.md`). At the full learning rate the `int64` arm passed 11 of 12 stages, then
@@ -221,11 +282,29 @@ collapsed to 6.0% (`results/latent_reasoning_must_use_full_rate.md`). The lower 
 
 The tree test with this training fails (`results/latent_tree_search_must_use.md`): BitWalk-Tree gets 4.7% on 2-4 step deduction, one
 `int64` path 3.1%, free vectors 97.7% and pause tokens 98.7%. In 3,000 steps the `int64` arms took away only one written step
-of deduction, and no arm learned even the written steps of tracking. So the tree search still shows no benefit.
+of deduction, and no arm learned even the written steps of tracking.
+
+**The tree in two stages** (`results/tree_decoupled_must_use.md`). First a single `int64` path is trained for 12,000 steps, then it is
+frozen and only the value head is trained. 256 unseen problems per task and length:
+
+| Arm | Deduction, 2-4 steps | Deduction, 5-6, never trained | Tracking, 2-4 | Tracking, 5-6 |
+|---|---:|---:|---:|---:|
+| Stage 1: one path | 99.2% | 82.4% | 0.0% | 0.0% |
+| Stage 2: tree, value head picks 2 of 8 | 99.3% | 82.4% | 0.0% | 0.0% |
+| Control: tree, 2 of 8 at random | 99.0% | 82.0% | 0.0% | 0.0% |
+| Control: one path, another question's thoughts | 4.9% | 4.9% | 0.0% | 0.0% |
+
+Longer training fixes the single path: it solves deduction and depends on its own thoughts. The tree adds nothing (+0.1 and +0.0
+points over both tasks), and random branches do as well as the value head. The two paths always differ, but on 5-6 steps a right one
+exists for only 0.9 points more of the problems, so there is almost nothing to pick. Tracking never passed the first stage, so
+0% there means that the training failed, not that search was tested.
+
+![The main benchmarks: the model alone, BitWalk and the strongest simple control](results/figures/fig5_all_results.png)
 
 **Overall.** Search with a rule checker makes a small model far better at puzzles. The soft token carries the plan to
 the model, but nothing here shows it beats writing the plan as text. Hidden `int64` thoughts can carry a chain of simple steps when
-training forces the model to use them. That is shown on one made-up task only, not for reasoning in general.
+training forces the model to use them. That is shown on two made-up tasks (following a chain, and deduction). On a third, tracking sums, it failed.
+Story arcs scored with a self-written rubric do not beat plain fine-tuning.
 
 ### Reproduce
 
@@ -246,7 +325,12 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_latent_tree_search.py    # ~65 min
 .venv/bin/python scripts/bench_latent_reasoning.py    # ~55 min
 .venv/bin/python scripts/bench_latent_reasoning.py --must_use --steps 3000 --rate 0.25 --out results/latent_reasoning_must_use    # ~40 min
+.venv/bin/python scripts/bench_latent_reasoning.py --must_use --show_question --steps 3000 --rate 0.25 --out results/latent_reasoning_question_visible    # ~40 min
 .venv/bin/python scripts/bench_latent_tree_search.py --must_use --steps 3000 --rate 0.25 --out results/latent_tree_search_must_use    # ~40 min
+.venv/bin/python scripts/bench_tree_decoupled.py    # two-stage tree
+.venv/bin/python scripts/bench_kv_graph.py    # ~72 min
+.venv/bin/python scripts/bench_variable_halt.py    # ~50 min
+.venv/bin/python scripts/bench_open_ended_rubric.py --judge path/to/a/local/chat/model
 .venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results
 ```
 
@@ -256,7 +340,7 @@ The swarm and engram modules have unit tests on small inputs only; nothing here 
 results are on a 0.5B model and, except the forced hidden thoughts (two seeds), one seed. The kernel judge runs generated code in the same process as its checks, so code
 written to cheat could fake a pass; no such case was looked for.
 
-A write-up with the theory and all results is in `paper/main.tex`.
+The paper with the theory, diagrams and all results is [paper/main.pdf](paper/main.pdf) (source: `paper/main.tex`).
 
 ## License
 

@@ -1,0 +1,21 @@
+\begin{tikzpicture}
+\node[bw] (int) at (4.6,0) {\texttt{int64}\\32 moves};
+\node[bw] (code) at (7.1,0) {rotary code\\$v\in\mathbb{R}^{256}$};
+\node[bw] (bridge) at (9.6,0) {bridge\\2-layer MLP};
+\node[lm,minimum height=16mm] (lm) at (13,0) {language model\\0.5B, frozen\\+ LoRA};
+\node[lm] (out) at (15.6,0) {answer};
+\node[lm] (prob) at (-.1,2.4) {problem};
+\node[plan] (prop) at (2.1,2.4) {proposer\\small GRU};
+\node[plan] (search) at (4.6,2.4) {evolutionary\\search};
+\node[plan] (rules) at (7.4,2.4) {rule checker};
+\node[bw] (quant) at (7.1,-2.3) {quantizer\\32 choices of 4};
+\node[lm] (hid) at (13,-2.3) {last hidden state $h$};
+\draw[->] (int)--(code); \draw[->] (code)--(bridge);
+\draw[->] (bridge)--node[note,above]{soft\\token}(lm); \draw[->] (lm)--(out);
+\draw[->,draw=plan] (prob)--(prop); \draw[->,draw=plan] (prop)--(search); \draw[<->,draw=plan] (search)--(rules);
+\draw[->,draw=plan] (search)--node[note,right]{best plan}(int);
+\draw[->] (prob.north)--++(0,.5)-|node[note,pos=.25,above]{the problem as text}(lm.north);
+\draw[->,draw=bw] (lm)--(hid); \draw[->,draw=bw] (hid)--(quant); \draw[->,draw=bw] (quant.west)-|(int.south);
+\node[note,anchor=west,text=plan!80!black,align=left] at (-.7,1.2) {\textbf{Mode A.} A planner\\fills the integer.};
+\node[note,anchor=west,text=bw!80!black,align=left] at (-.7,-2.3) {\textbf{Mode B.} The model fills the\\integer itself, once per thought.};
+\end{tikzpicture}

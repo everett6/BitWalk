@@ -1,0 +1,21 @@
+\begin{tikzpicture}
+\node[tok=gray,minimum width=21mm] (map) at (0,0) {map (facts)};
+\node[tok=plan,minimum width=21mm] (q) at (2.4,0) {question};
+\foreach \i/\x in {1/4.7,2/7.1,3/9.5} \node[tok=bw,minimum width=9mm] (z\i) at (\x,0) {$z_\i$};
+\node[tok=gray,minimum width=15mm] (a) at (11.7,0) {Answer:}; \node[tok=gray] (l) at (13.7,0) {\textbf{K}};
+\begin{scope}[on background layer]\node[fit=(map)(a),draw=gray!50,fill=gray!6,rounded corners=2pt,inner ysep=7pt] (f) {};\end{scope}
+\node[note,anchor=north west] at (f.south west) {language model input};
+\foreach \p/\n/\x in {q/z1/3.55,z1/z2/5.9,z2/z3/8.3} {
+  \node[bw,minimum height=6mm] (Q\n) at (\x,1.55) {$Q$};
+  \draw[->,draw=bw] (\p.north) |- node[note,pos=.3,left]{$h$} (Q\n.west); \draw[->,draw=bw] (Q\n.east) -| (\n.north); }
+\draw[->] (a)--(l);
+\node[note,anchor=west] at (9.9,1.55) {$Q$: hidden state $\to$ \texttt{int64} $\to$ code $\to$ bridge};
+\begin{scope}[yshift=-19mm]
+\foreach \r/\y in {0/0,1/-.75,2/-1.5,3/-2.25} {
+  \node[note,anchor=east] at (3.6,\y) {stage \r};
+  \foreach \i in {1,2,3} { \pgfmathsetmacro\x{3.2+1.15*\i}
+    \ifnum\i>\r \node[tok=gray] at (\x,\y) {$s_\i$}; \else \node[tok=bw] at (\x,\y) {$z_\i$}; \fi }
+  \node[tok=gray,minimum width=15mm] at (8.1,\y) {Answer:}; \node[tok=gray] at (9.5,\y) {\textbf{K}}; }
+\draw[->] (10.3,0)--node[note,right,align=left]{take one written step $s_i$ away\\only when the loss of the\\current stage is below 0.1}(10.3,-2.25);
+\end{scope}
+\end{tikzpicture}

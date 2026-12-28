@@ -1,0 +1,15 @@
+\begin{tikzpicture}
+\node[lm] (h) at (0,0) {hidden states\\of 2 paths};
+\node[bw] (q) at (2.7,0) {quantizer,\\random draws}; \draw[->] (h)--(q);
+\foreach \i in {1,...,8} { \pgfmathsetmacro\y{2.1-.6*(\i-1)}
+  \ifnum\i=3 \node[tok=bw,fill=bw,text=white,minimum height=5mm] (c\i) at (5.2,\y) {$z^{\i}$};
+  \else\ifnum\i=6 \node[tok=bw,fill=bw,text=white,minimum height=5mm] (c\i) at (5.2,\y) {$z^{\i}$};
+  \else \node[tok=gray,minimum height=5mm] (c\i) at (5.2,\y) {$z^{\i}$}; \fi\fi
+  \draw[->,gray!70] (q.east)--(c\i.west); }
+\node[bw] (s) at (8.4,0) {score $=$ value head\\$-\,\alpha\times$ likeness to\\rejected thoughts};
+\draw[->] (5.75,0)--(s);
+\node[bw] (k) at (11.6,.9) {keep the best 2}; \node[plan] (r) at (11.6,-.9) {rejected list};
+\draw[->] (s.east)--(k.west); \draw[->] (s.east)--(r.west); \draw[->,draw=plan] (r.south)|-++(-1,-.55)-|(s.south);
+\node[lm] (lm) at (14.6,.9) {language\\model}; \draw[->] (k)--node[note,above]{bridge}(lm);
+\draw[->,draw=bw] (lm.north)--++(0,1.1)-|node[note,pos=.25,above]{next tick, four in total}(h.north);
+\end{tikzpicture}

@@ -2,12 +2,15 @@
 \usepackage[margin=1in]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern,microtype,amsmath,amssymb,amsthm,booktabs,graphicx,caption}
+\usepackage{tikz}
+\input{diagrams/style}
 \usepackage[hidelinks]{hyperref}
 \graphicspath{{../results/figures/}}
 \newtheorem{theorem}{Theorem}
 \newtheorem{lemma}{Lemma}
 \newtheorem{corollary}{Corollary}
 \DeclareMathOperator*{\argmax}{arg\,max}
+\newcommand{\diagram}[1]{\resizebox{\linewidth}{!}{\input{diagrams/#1}}}
 \newcommand{\ip}[2]{\langle #1,#2\rangle}
 
 \title{BitWalk: Exact Rotary Superposition of Discrete Plans\\as Single-Token Conditioning for Small Language Models}
@@ -24,10 +27,10 @@ under a simple capacity condition. A 0.5B model executes unseen 12-move plans fr
 it. Joined to a search with a rule checker, the same model solves 97.3\% of unseen grid puzzles against 35.5\% for text chain of
 thought. Controls show the limits: the search alone does as well, and the plan written as text does as well or better. On
 Python tasks that need 36--48 moves, chained soft tokens reach 57.0\% and text 91.4\%. Weight sliders set by a 32-number recurrent state
-keep one rule over 16{,}384 tokens in constant memory, but mostly lose four. On mathematics, writing and GPU
+keep one rule over 16{,}384 tokens in constant memory, but mostly lose four; eight picked key-value pairs per chunk keep them in 57 times less memory than the full cache. On mathematics, writing and GPU
 kernels, where no checker exists, the plan is not shown to help. The method is a compact way to pass a verified plan to
-a model. Without a planner, a model trained so that it must use its own 64-bit thoughts follows chains of up to 16 steps
-with 100\% accuracy on one synthetic task; the same is not shown for reasoning in general.
+a model. Without a planner, a model that swaps written steps for its own 64-bit thoughts in stages follows chains of up to 16 steps
+with 100\% accuracy on one synthetic task and solves a second one, but fails on a third; nothing is shown for reasoning in general.
 \end{abstract}
 
 \section{Introduction}
@@ -49,7 +52,48 @@ of the symbols.
 one soft token.
 \item Benchmarks with controls on planning, long plans in Python code, mathematics, writing, GPU kernels, weight-slider conditioning and long-context memory,
 including the results that do not favour the method.
+\item Tests of hidden thoughts made by the model itself, with controls that show when it ignores them and when it depends on them.
 \end{itemize}
+
+\section{Architecture}
+\label{sec:arch}
+BitWalk has one core and two ways to fill it (Figure~\ref{fig:overview}).
+
+\begin{figure}[t]
+\centering
+\diagram{overview}
+\caption{The architecture. Both modes end in the same path: integer, rotary code, bridge, soft token. In mode A (orange) a planner
+outside the language model fills the integer and a rule checker verifies it. In mode B (blue) the model fills the integer from its own hidden state
+and nothing checks it.}
+\label{fig:overview}
+\end{figure}
+
+\paragraph{The core.} A plan is packed as two bits per move into a signed 64-bit integer. The codec (Section~\ref{sec:theory}) turns the integer into a vector
+$v\in\mathbb{R}^D$, usually with $D=256$. The bridge, a two-layer network, maps $v$ to the embedding width of the language model and rescales it to the mean norm of the
+token embeddings. The result stands in the input as one extra token. The language model is frozen except for a rank-16 LoRA on its query and value projections.
+
+\paragraph{Mode A: a planner fills the integer.} A small recurrent network reads the problem and proposes moves. An evolutionary search changes and
+recombines the packed plans, and a rule checker scores them. The best plan goes to the language model, which writes the answer.
+Longer plans use several integers (Section~\ref{sec:engine}).
+
+\paragraph{Mode B: the model fills the integer.} The last hidden state is mapped to four scores for each move. The largest score picks the
+move, and gradients pass through as if the choice were smooth. The new integer goes through the
+same codec and bridge and becomes the next input (Section~\ref{sec:thoughts}).
+
+\paragraph{Side modules.} Weight sliders use a small state to change the weights of the model instead of its input (Section~\ref{sec:sliders}). The
+repository also holds a swarm search and an engram memory; these have unit tests only and no result here depends on them.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig5_all_results.png}
+\caption{The main benchmarks at a glance. Orange: the same 0.5B model without BitWalk, the better of direct answers and text reasoning.
+Gray: the strongest simple control that does without the soft token. BitWalk beats the model alone on most tasks with a planner or rule checker, but
+beats its control clearly only on the last row, where written steps also score 100\%.}
+\label{fig:all}
+\end{figure}
+
+Figure~\ref{fig:all} puts the main benchmarks side by side. The gap between orange and blue is the gain over the plain model. The
+gap between gray and blue is what the soft token itself adds, and it is mostly zero or negative.
 
 \section{Exact rotary superposition}
 \label{sec:theory}
@@ -65,7 +109,15 @@ The code vector and the decoder are
 v=\frac1{\sqrt T}\sum_{t=0}^{T-1}R_tu_{c_t},\qquad
 \hat c_t=\argmax_{c}\,\ip{v}{R_tu_c}.
 \end{equation}
-The atom $R_tu_c$ depends only on the offset $n=t+cT$. Write $a_n$ for it, with $0\le n<4T$; the $4T$ offsets are distinct.
+Figure~\ref{fig:code} shows an example. The atom $R_tu_c$ depends only on the offset $n=t+cT$. Write $a_n$ for it, with $0\le n<4T$; the $4T$ offsets are distinct.
+
+\begin{figure}[t]
+\centering
+\diagram{code}
+\caption{A plan of eight moves. Each pair of step and symbol owns one of $4T=32$ orthogonal atoms. The code is the scaled sum of the eight atoms
+in blue. A scalar product with each atom reads the plan back.}
+\label{fig:code}
+\end{figure}
 
 \begin{lemma}\label{lem:gram}
 For integers $m,n$ with $\Delta=n-m$ and $|\Delta|<2D$, the inner product $\ip{a_n}{a_m}$ equals $1$ if $\Delta=0$, $-1$ if
@@ -107,6 +159,13 @@ Under condition (i) the code is an isometric embedding of Hamming similarity: $\
 product $\ip{v(w)}{v(w')}$ equals the fraction of steps on which they agree.
 \end{corollary}
 
+\paragraph{Walks that stop.} Symbol 3 can be reserved as HALT. All steps after it are left out, and the sum is scaled by $1/\sqrt{n}$ for its $n$ used steps.
+Theorem~\ref{thm:exact} already excludes cross-talk, so the gain is only a higher score per move, $1/\sqrt n$ instead of $1/\sqrt T$.
+With Gaussian noise of 0.06 per number, all moves of a 4-, 16- and 28-move plan are read back in 100.0\%, 91.0\% and 35.1\% of cases,
+against 82.6\%, 45.8\% and 25.4\% with 32 mandatory moves.
+On 512 grid puzzles of 4 to 28 moves, HALT with a penalty of 0.01 per step removes the wandering after the goal (0.0\% against 99.7\%),
+but reaches the goal less often: 43.2\% against 64.6\% for fixed walks, and 53.9\% without the penalty.
+
 \paragraph{Why geometric frequencies fail.} With $\omega_k=\theta^{-2k/D}$ and a random orthonormal basis, most channels barely
 rotate between neighbouring steps. The same symbol at steps $t$ and $t+1$ then overlaps by up to about $0.95$. Cross-talk
 adds coherently and does not average out as $1/\sqrt D$. Raising $D$ does not repair this (Figure~\ref{fig:theorem}).
@@ -120,10 +179,9 @@ recover 38--59\% of symbols and almost no complete plan. Two of the four tested 
 \end{figure}
 
 \section{From code vector to language model}
-A two-layer network maps $v$ to the embedding width of the model. Its output is rescaled to the mean norm of the
-token embeddings and inserted as one extra token. The network is trained together with a rank-16 LoRA on the answer
+The bridge is trained together with a rank-16 LoRA on the answer
 tokens; a small divergence term between true and corrupted plans keeps the model from ignoring the token. All models are
-Qwen2.5-Coder-0.5B-Instruct unless stated otherwise.
+Qwen2.5-Coder-0.5B-Instruct~\cite{qwen} unless stated otherwise.
 
 \paragraph{Can the model read it?} With 12-move plans and 512 unseen plans, the true token gives 100\% correct answers.
 A zeroed token, a random token and no token give 0\%, as they must, because those arms never see the plan. The same plan
@@ -155,7 +213,14 @@ Control: same search, plan as text & 96.7 & 99.6 & 99.4 & 100.0 & 96.1\\
 
 Table~\ref{tab:planning} shows the pattern of the whole paper. Search with a rule checker helps the small model a great
 deal. The two controls show where the gain comes from: the search alone, with no language model, is as good, and so is the
-plan written as text. Breadth-first search solves every grid puzzle.
+plan written as text. Breadth-first search solves every grid puzzle. Figure~\ref{fig:grid} adds the cost.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=.92\linewidth]{fig2_grid_pareto.png}
+\caption{Grid puzzles: accuracy against cost.}
+\label{fig:grid}
+\end{figure}
 
 \paragraph{Sokoban.} On 1{,}000 public Boxoban test levels the model alone solves 0.1\% directly and 0.2\% with chain of thought. The
 search alone solves 39.6\%, the search with a text plan 38.9\%, and the search with a soft token 22.7\%, because the model
@@ -167,12 +232,19 @@ The joined solver never exceeds its own search (37.8--39.1\%).
 
 \section{A unified engine for longer plans}
 \label{sec:engine}
-One integer holds 32 moves. The engine goes further in three steps. (1) \emph{Sketch}: between the start and goal
+One integer holds 32 moves. The engine goes further in three steps (Figure~\ref{fig:engine}). (1) \emph{Sketch}: between the start and goal
 vectors it draws 64 rough routes through three waypoints and keeps the route whose weakest step makes the most cosine
 progress, minus a penalty for similarity to waypoints that failed before. (2) \emph{Refine}: each segment gets exact
 moves, which a rule checker replays at once. A failed segment is banned by its integer code and only that part of the
 sketch is drawn again; verified segments stay. (3) \emph{Write}: the model receives the prompt, one sketch token for every
 four segments, a 3--5 token text anchor with the exact names, and one refinement token per segment.
+
+\begin{figure}[t]
+\centering
+\diagram{engine}
+\caption{The engine for plans longer than one integer.}
+\label{fig:engine}
+\end{figure}
 
 \begin{table}[t]
 \centering\small
@@ -233,8 +305,15 @@ routes wrongly. A novel answer here is another route on a small map, not a new i
 \end{figure}
 
 \section{Weight sliders and fixed-size context}
+\label{sec:sliders}
+\begin{figure}[t]
+\centering
+\diagram{sliders}
+\caption{Weight sliders. Left: only the 32 numbers $s$ change. Right: long text is read in chunks, and only the state passes on.}
+\label{fig:sliders}
+\end{figure}
 A slider adapter adds $U\operatorname{diag}(s)V^\top$ to a frozen weight matrix. $U$ and $V$ are random orthonormal
-matrices and stay fixed; only the 32 numbers $s$ change. We adapt two matrices in each layer. For a plan, a small network per matrix computes
+matrices and stay fixed; only the 32 numbers $s$ change (Figure~\ref{fig:sliders}). We adapt two matrices in each layer. For a plan, a small network per matrix computes
 its sliders; for long contexts, one recurrent state of 32 numbers sets them.
 
 \paragraph{Plan channel.} On 128 unseen 12-move plans the sliders with LoRA reach 96.9\% and the soft token with LoRA
@@ -250,6 +329,31 @@ answers stay near chance. A first version, trained on four rules from the start,
 starts with one rule in 64 tokens and grows to four rules in 2{,}048. The state is therefore a working memory of constant size, but
 a very small one. Reading 16{,}384 tokens takes about as long in both arms (453 and 539~ms).
 
+\paragraph{Key-value node graph.} A larger memory keeps, for each 512-token chunk, the eight key-value pairs that a learned gate picks, plus the first token.
+Optional edges add codes of 2-bit relations between chunks to the stored keys and values. Table~\ref{tab:graph} shows recall after 16{,}384 tokens.
+The nodes hold many rules where the sliders hold one, in 57 times less memory than the full cache; the memory still grows by 0.1~MB per chunk. Random nodes stay near chance,
+so the gate does the work. The edges lower recall. The questions ask for single rules, so they give edges little to do.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrrrr}
+\toprule
+ & \multicolumn{2}{c}{4 rules} & \multicolumn{2}{c}{8 rules} & Memory\\
+Memory & start & spread & start & spread & (MB)\\
+\midrule
+Full cache, no training & 100.0 & 97.7 & 99.2 & 97.7 & 192\\
+Node graph, no edges & 99.2 & 100.0 & 85.9 & 99.2 & 3.4\\
+Node graph with edges & 89.8 & 96.9 & 64.8 & 89.8 & 3.4\\
+Sliders, 32 numbers & 30.5 & 36.7 & 27.3 & 26.6 & $<0.01$\\
+Same graph, random nodes & 17.2 & 10.9 & 10.2 & 8.6 & 3.4\\
+No memory & 9.4 & 7.0 & 12.5 & 12.5 & 0\\
+\bottomrule
+\end{tabular}
+\caption{Rules recalled after 16{,}384 tokens (\%; 128 streams per cell; chance 10\%). Start: all rules in the first chunk. Spread: anywhere. The sliders were
+retrained on up to eight rules.}
+\label{tab:graph}
+\end{table}
+
 \begin{figure}[t]
 \centering
 \includegraphics[width=.92\linewidth]{fig3_context_vram.png}
@@ -262,46 +366,172 @@ majority vote picks one legal chunk, one integer carries it to the language mode
 the loop repeats. The rules report only whether moves are legal and whether the puzzle is solved. Planner and models train on shortest solutions
 from random states of 3 to 10 disks; we test 16 starts per size.
 
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig7_hanoi_and_rate.png}
+\caption{Left: Tower of Hanoi; planner controls without the language model or with text plans match the blue line. Right: training loss of
+64-bit thoughts on the chain task. At the full learning rate training collapses (Section~\ref{sec:thoughts}).}
+\label{fig:hanoi}
+\end{figure}
+
 With the planner, every start is solved up to 14 disks (16{,}383 moves), always on the shortest route, and all chunks are copied exactly.
 The same language model planning for itself, with eight tries and a vote, solves 88\% at 8 disks, 19\% at 10 and
-none at 14. The planner deserves the credit: without the language model, or with the plan as text, the result is the same 100\%. It
+none at 14 (Figure~\ref{fig:hanoi}, left). The planner deserves the credit: without the language model, or with the plan as text, the result is the same 100\%. It
 learned this one puzzle from perfect solutions, and a simple recursive rule solves every size. In a first run the planner failed
 at 12 disks because its input then had no empty slot in front, which it had always seen in training; two spare slots fixed this.
 The result shows reliable execution of long plans, not general planning or reasoning inside the language model.
 
 \section{Hidden thoughts without a planner}
+\label{sec:thoughts}
 Here nothing outside the language model plans or checks. The model fills its own soft tokens from its last hidden state, as in
-Coconut (arXiv 2412.06769). In the tree version it draws eight 64-bit thoughts per tick, a learned value head and a penalty for likeness to
-rejected thoughts rank them, and the best two go on for four ticks. Training starts from written steps and takes them away one by one.
+Coconut~\cite{coconut}, and one 64-bit integer holds each thought (Figure~\ref{fig:thoughts}). Training starts from written steps and takes
+them away one by one. The question is always whether the model reads its thoughts, so we also give it the thoughts of another question.
 
-On two-way deduction with five or six steps, longer than in training, the tree scores 87.9\%, a single 64-bit path 84.8\%, free vectors
-89.8\% and constant pause tokens 87.1\%; direct answers score 49.2\% and written steps 100\%. On sums modulo ten with two to four steps, all
-hidden-thought arms stay at the 10\% of guessing, while written steps reach 93.8\%. Swapping thoughts between questions or picking
+\begin{figure}[t]
+\centering
+\diagram{thoughts}
+\caption{Hidden thoughts. Top: each thought $z_i$ is made from the hidden state $h$ before it. In the staged training the question is hidden from every
+token after $z_1$. Bottom: the training schedule replaces written steps $s_i$ with thoughts.}
+\label{fig:thoughts}
+\end{figure}
+
+\subsection{Trained in the usual way, the thoughts are ignored}
+In the tree version (Figure~\ref{fig:tree}) the model draws eight thoughts of 16 moves per tick. A learned value head and a penalty for likeness to
+rejected thoughts rank them, and the best two go on for four ticks. Table~\ref{tab:tree} compares it with a single path, with free vectors and with constant pause tokens~\cite{pause}, on
+two-way deduction in the style of ProsQA~\cite{coconut} and on sums modulo ten.
+
+\begin{figure}[t]
+\centering
+\diagram{tree}
+\caption{One tick of the tree search inside the model. The penalty weight $\alpha$ is 0.5 when all parts are trained together and 0.25 in the two-stage version.}
+\label{fig:tree}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{Deduction} & \multicolumn{2}{c}{Tracking}\\
+Arm & 2--4 steps & 5--6 steps & 2--4 steps & 5--6 steps\\
+\midrule
+Direct answer & 54.7 & 49.2 & 10.4 & 10.2\\
+Text chain of thought & 100.0 & 100.0 & 93.8 & 9.8\\
+Free vectors (Coconut) & 99.7 & 89.8 & 9.4 & 8.6\\
+64-bit thoughts, one path & 99.7 & 84.8 & 9.9 & 9.0\\
+64-bit thoughts, tree & 100.0 & 87.9 & 10.4 & 9.4\\
+Control: pause tokens & 100.0 & 87.1 & 9.1 & 10.9\\
+\bottomrule
+\end{tabular}
+\caption{Correct answers (\%). Training shows 2--4 steps. Guessing gives 50\% on deduction and 10\% on tracking.}
+\label{tab:tree}
+\end{table}
+
+The tree is no better than pause tokens, which carry no thought. Swapping thoughts between questions or picking
 branches at random does not lower the scores. In a second task, following a chain for 1 to 12 steps, 64-bit thoughts score 70.1\%,
 the same training schedule without any thinking 71.2\% and written steps 100\%. The model thus ignores the content of its
-hidden thoughts; the gain over direct answers comes from the training schedule. We find no benefit from internal search.
+hidden thoughts; the gain over direct answers comes from the training schedule.
 
-\paragraph{Forcing the model to use its thoughts.} We then hide the question from every token after the first thought, so that
-only the thoughts can carry it, and take a written step away only once the loss of the current stage is below 0.1. On the
-chain task, with two seeds, 64-bit thoughts and free vectors both score 100\% on 1 to 12 steps and on 16 steps, which training never
-shows. With the thoughts of another question they fall to 6.0\% and 4.9\%, the level of guessing. The same
-schedule without thinking scores 41.2\% and 40.8\%, and the best such control of any run 71.2\%. The model now depends on its
-thoughts, and one 64-bit integer per step is enough. This is one synthetic task with one thought given per step, and
-written steps also score 100\%. The hiding, the schedule, the quantizer without noise and the learning rate changed together, so
-their separate effects are not known. Earlier attempts failed: a fixed schedule with noisy quantization stayed at guessing, and at four
-times the learning rate the 64-bit arm collapsed to 6.0\% after passing 11 of 12 stages. On the tree task this training fails:
-the tree scores 4.7\% on deduction with two to four steps, against 98.7\% for pause tokens.
+\subsection{Trained in stages, the thoughts are used}
+We then change the training. A written step is taken away only once the loss of the current stage is below 0.1, the quantizer chooses
+without noise, and the question is hidden from every token after the first thought. Figure~\ref{fig:hidden} and Table~\ref{tab:force} show the result on the chain task.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig6_hidden_thoughts.png}
+\caption{The chain task before and after the change of training. The dotted line is guessing. With the new training, the model fails
+with the thoughts of another question, so it depends on its own.}
+\label{fig:hidden}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+ & 64-bit & Thoughts & Free & No\\
+Training run & thoughts & swapped & vectors & thinking\\
+\midrule
+Fixed schedule, noisy choices, question hidden & 5.3 & 5.6 & 4.6 & --\\
+Stages, full learning rate & 6.0 & 5.9 & 100.0 & 67.7\\
+Stages, quarter rate, seed 0 & 100.0 & 6.0 & 100.0 & 41.2\\
+Stages, quarter rate, seed 1 & 100.0 & 4.9 & 100.0 & 40.8\\
+Stages, quarter rate, question visible & 100.0 & 6.0 & 100.0 & 41.2\\
+\bottomrule
+\end{tabular}
+\caption{Chain task, mean over 1 to 12 steps (\%); every full run. Guessing gives 5\%. ``Swapped'' gives the 64-bit arm the thoughts of another question.}
+\label{tab:force}
+\end{table}
+
+With two seeds, 64-bit thoughts and free vectors both score 100\% on 1 to 12 steps and on 16 steps, which training never
+shows. With the thoughts of another question they fall to guessing. The best control without thinking of any run scores 71.2\%. The model now depends on its
+thoughts, and one integer per step is enough. We expected that hiding the question was the cause. It is not: with the question
+visible the scores are the same. What remains is the staged schedule, the choices without noise and the lower rate, which we did
+not separate. At the full rate the 64-bit arm passed 11 of 12 stages and then collapsed (Figure~\ref{fig:hanoi}, right). The lower rate was
+chosen by training loss alone. This is one synthetic task with one thought given per step, and written steps also score 100\%.
+
+\subsection{Tree search with the new training}
+Trained together under the new training, at the quarter rate for 3{,}000 steps, the tree fails: it scores 4.7\% on deduction with two to four steps, a single 64-bit path
+3.1\%, free vectors 97.7\% and pause tokens 98.7\%. The single path fails too, so the tree is not the cause.
+
+We then trained in two stages: one 64-bit path alone for 12{,}000 steps, and after freezing it only the value head. The single path now
+scores 99.2\% on deduction with two to four steps and 82.4\% with five or six, which training never shows. With the thoughts of another question
+it scores 4.9\%, so it depends on its thoughts. The tree adds nothing: 99.3\% and 82.4\%, and with branches picked at random 99.0\% and
+82.0\%. Over both tasks the tree is $+0.1$ points ahead of one path on short problems (95\% interval $-0.1$ to $+0.2$) and $+0.0$ on long ones ($-0.8$ to $+0.8$).
+The two kept paths always hold different thoughts, but on long problems at least one of them is right only 0.9 points more often than the single
+path, so there is little to choose from. State tracking stayed at 0\%: it never passed the first stage of training, so it does not test the search.
 
 \section{Tasks without a rule checker}
-Mathematics, story writing and GPU kernels offer nothing to search against, so the proposer must guess a plan. On MATH-500
-the normal model solves 8.6\%, plain fine-tuning 8.6\% and BitWalk 6.8\%; a plan taken from another problem gives 8.8\%. In
-blind comparisons of 300 stories, BitWalk beats the normal model 72.0\% of the time and plain fine-tuning does so 78.3\% of
-the time. Stories with the right plan win only 44.5\% against stories with another prompt's plan. On 200 held-out KernelBook modules the normal model writes 1.0\% working Triton kernels, plain fine-tuning 10.0\% and
-BitWalk 11.5\% (difference 1.5 points, 95\% interval $-3.0$ to $+6.0$). A plan from the answer key gives 10.0\%, so the plan
-is not shown to help. No arm solved any of 100 KernelBench level-1 tasks.
+Mathematics, story writing and GPU kernels offer nothing to search against, so the proposer must guess a plan (Table~\ref{tab:open}).
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+ & MATH-500 & Stories, wins & KernelBook\\
+Arm & correct & against normal & working\\
+\midrule
+Normal model & 8.6 & -- & 1.0\\
+Normal model, fine-tuned & 8.6 & 78.3 & 10.0\\
+BitWalk, guessed plan & 6.8 & 72.0 & 11.5\\
+BitWalk, plan of another problem & 8.8 & -- & 7.0\\
+BitWalk, plan from the answer key & 7.4 & -- & 10.0\\
+\bottomrule
+\end{tabular}
+\caption{Tasks without a rule checker (\%): 500 problems, 300 story prompts, 200 unseen modules.}
+\label{tab:open}
+\end{table}
+
+On MATH-500~\cite{math,verify} BitWalk does not beat plain fine-tuning, and a plan from another problem does no worse than its own. A vote over eight
+answers of the normal model reaches 13.6\%, against 10.2\% for eight BitWalk plans. In
+blind comparisons of stories, BitWalk beats the normal model 72.0\% of the time but plain fine-tuning only 45.2\% (95\% interval 39.5 to 50.8). Stories with the right
+plan win only 44.5\% against stories with another prompt's plan. The judge, a 4B model, picks the story that fits the prompt 73.5\% of the time.
+On held-out KernelBook modules BitWalk is 1.5 points ahead of plain fine-tuning (95\% interval $-3.0$ to $+6.0$), and the plan from the answer key is
+no better, so the plan is not shown to help. No arm solved any of 100 KernelBench~\cite{kernelbench} level-1 tasks.
+
+\paragraph{Arcs chosen with a self-written rubric.} In a second writing test the four symbols are story moves: set an anchor, raise the tension, shift the view, and stop. The
+builder writes three criteria per prompt, a small critic trained on the builder's own grades scores 64 arcs of up to 16 moves, and arcs like known clich\'es lose
+points. On 128 unseen prompts (96 stories, 32 dilemmas) the chosen arc wins 66.8\% against the normal model, but only 48.8\% against plain fine-tuning
+(95\% interval 40.2 to 57.4) and 53.1\% against a wrong arc (44.5 to 61.7), so it is not shown to beat either. The model follows its arc a little: 31.2\% of beats
+match it, against 26.6\% with a wrong arc (difference 4.6 points, 0.6 to 8.6). The critic is weak: it agrees with the builder's grades on only 55.5\% of unseen
+pairs. All training texts are stories, and on the dilemmas the chosen arc wins only 23.4\% against the normal model and plain fine-tuning 15.6\%.
+The same 4B model labels the beats and judges the texts.
+
+\section{Related work}
+\paragraph{Soft tokens and adapters.} Prompt tuning~\cite{prompt} learns fixed input vectors per task; here the vector is computed from a discrete plan and can be
+decoded again. The code builds on rotary position embeddings~\cite{rope}. The model is adapted with LoRA~\cite{lora}, and the sliders are a small
+form of hypernetwork~\cite{hyper}.
+\paragraph{Reasoning without text.} Chain-of-thought prompting~\cite{cot} writes steps out. Implicit chain of thought~\cite{icot} removes them during training,
+and Coconut~\cite{coconut} replaces them with hidden states. Pause tokens~\cite{pause} add positions without content; our results show why
+they are a needed control. The discrete choices are trained with straight-through~\cite{ste} and Gumbel-softmax~\cite{gumbel} gradients.
+\paragraph{Planning and search.} Sketching first and refining later follows hierarchical story generation~\cite{hier}. PPNL~\cite{ppnl} is the
+public path-planning benchmark. Reinforcement learning of the joined solver uses group-relative rewards~\cite{grpo}.
+
+\section{Reproducibility}
+All code, saved results and commands are at \url{https://github.com/everett6/BitWalk}. Every experiment ran on one desktop GPU with 12~GB of memory. Each number
+in this paper comes from a file in \texttt{results/}, and \texttt{scripts/make\_figures.py} draws the charts from the same files. Data sets are not included; the
+script headers name their sources.
 
 \section{Limitations}
-All results use one seed, except the forced hidden thoughts (two seeds), and, except for the writing judge, one 0.5B model. The mazes, grids and name-the-robot tasks are
+All results use one seed, except the staged hidden thoughts on the chain task (two seeds), and, except for the writing judge, one 0.5B model. The mazes, grids, name-the-robot and hidden-thought tasks are
 synthetic and have cheap exact solvers. Text plans were about as good or better wherever we compared them. We found no evidence
 that the method improves the reasoning of the model in general. With a planner, it moves a plan into the model, and a checker finds the plan.
 
@@ -309,6 +539,26 @@ that the method improves the reasoning of the model in general. With a planner, 
 A plan of 32 two-bit moves fits exactly in one vector, and a small language model can read it from one soft token. Plans
 from a verified search make the model much better at puzzles, but the search deserves the credit, and plain text carries
 the plan equally well, and better when plans are long. Without a planner, the model uses 64-bit thoughts of its own only
-when training forces it to, which we show on one synthetic task.
+after staged training, which works on two synthetic tasks and fails on a third.
+
+\begin{thebibliography}{99}\small
+\bibitem{coconut} S. Hao et al. Training large language models to reason in a continuous latent space. arXiv:2412.06769.
+\bibitem{rope} J. Su et al. RoFormer: Enhanced transformer with rotary position embedding. arXiv:2104.09864.
+\bibitem{lora} E. Hu et al. LoRA: Low-rank adaptation of large language models. arXiv:2106.09685.
+\bibitem{prompt} B. Lester, R. Al-Rfou, N. Constant. The power of scale for parameter-efficient prompt tuning. arXiv:2104.08691.
+\bibitem{cot} J. Wei et al. Chain-of-thought prompting elicits reasoning in large language models. arXiv:2201.11903.
+\bibitem{pause} S. Goyal et al. Think before you speak: Training language models with pause tokens. arXiv:2310.02226.
+\bibitem{icot} Y. Deng, Y. Choi, S. Shieber. From explicit CoT to implicit CoT: Learning to internalize CoT step by step. arXiv:2405.14838.
+\bibitem{ppnl} M. Aghzal, E. Plaku, Z. Yao. Can large language models be good path planners? A benchmark and investigation on spatial-temporal reasoning. arXiv:2310.03249.
+\bibitem{kernelbench} A. Ouyang et al. KernelBench: Can LLMs write efficient GPU kernels? arXiv:2502.10517.
+\bibitem{math} D. Hendrycks et al. Measuring mathematical problem solving with the MATH dataset. arXiv:2103.03874.
+\bibitem{verify} H. Lightman et al. Let's verify step by step. arXiv:2305.20050.
+\bibitem{hier} A. Fan, M. Lewis, Y. Dauphin. Hierarchical neural story generation. arXiv:1805.04833.
+\bibitem{qwen} B. Hui et al. Qwen2.5-Coder technical report. arXiv:2409.12186.
+\bibitem{hyper} D. Ha, A. Dai, Q. Le. HyperNetworks. arXiv:1609.09106.
+\bibitem{gumbel} E. Jang, S. Gu, B. Poole. Categorical reparameterization with Gumbel-softmax. arXiv:1611.01144.
+\bibitem{ste} Y. Bengio, N. L\'eonard, A. Courville. Estimating or propagating gradients through stochastic neurons for conditional computation. arXiv:1308.3432.
+\bibitem{grpo} Z. Shao et al. DeepSeekMath: Pushing the limits of mathematical reasoning in open language models. arXiv:2402.03300.
+\end{thebibliography}
 
 \end{document}

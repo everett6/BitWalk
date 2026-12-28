@@ -1,0 +1,14 @@
+\begin{tikzpicture}
+\node[lm] (x) at (0,0) {$x$}; \node[lm] (w) at (3.7,.9) {frozen weight $W$};
+\node[lm] (u) at (2,-.7) {$U$ fixed}; \node[bw] (s) at (3.75,-.7) {$\times\,s$}; \node[lm] (v) at (5.4,-.7) {$V$ fixed};
+\node[lm] (y) at (7.4,0) {$y$};
+\draw[->] (x)|-(w); \draw[->] (x)|-(u); \draw[->] (u)--(s); \draw[->] (s)--(v); \draw[->] (v)-|(y); \draw[->] (w)-|(y);
+\node[bw] (g) at (3.75,-2.3) {32 sliders $s$ from a small network};
+\draw[->,draw=bw] (g)--(s);
+\node[note] at (3.75,1.8) {\textbf{one adapted matrix}};
+\foreach \i/\x in {1/9.6,2/12,3/14.4} { \node[lm] (c\i) at (\x,.9) {512 tokens}; \node[bw] (r\i) at (\x,-1.1) {state\\32 numbers};
+ \draw[->] ([xshift=-2mm]c\i.south)--([xshift=-2mm]r\i.north); }
+\draw[->,draw=bw] (r1)--(r2); \draw[->,draw=bw] (r2)--(r3);
+\draw[->,draw=bw] (r1.north east)--(c2.south west); \draw[->,draw=bw] (r2.north east)--(c3.south west);
+\node[note] at (12,1.8) {\textbf{long context, one chunk at a time}}; \node[note] at (12,-2.3) {the state sets the sliders for the next chunk};
+\end{tikzpicture}

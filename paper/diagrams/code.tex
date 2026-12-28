@@ -1,0 +1,17 @@
+\begin{tikzpicture}[x=9mm,y=6mm]
+% Plan 0 3 2 1 3 0 1 2, T=8: integer = sum c_t 4^t = 37740; offsets n = t + 8 c.
+\foreach \c [count=\t from 0] in {0,3,2,1,3,0,1,2} {
+  \node[tok=bw] at (\t,4.8) {\c};
+  \foreach \s in {0,...,3} {
+    \pgfmathtruncatemacro\n{\t+8*\s}
+    \ifnum\s=\c \node[tok=bw,fill=bw,text=white,minimum height=5.6mm] at (\t,3-\s) {$a_{\n}$};
+    \else \node[tok=gray,draw=gray!45,fill=white,text=gray,minimum height=5.6mm] at (\t,3-\s) {$a_{\n}$}; \fi }
+  \node[note] at (\t,-.95) {$t{=}\t$}; }
+\foreach \b [count=\t from 0] in {00,11,10,01,11,00,01,10} \node[note] at (\t,5.85) {\texttt{\b}};
+\node[note,anchor=east] at (-.7,5.85) {two bits}; \node[note,anchor=east] at (-.7,4.8) {move $c_t$};
+\foreach \s in {0,...,3} \node[note,anchor=east] at (-.7,3-\s) {symbol \s};
+\node[bw] (i) at (10.3,5.2) {$\sum_t c_t4^t=37740$\\one integer};
+\node[bw] (v) at (10.3,2.2) {$v=\frac{1}{\sqrt8}\,(a_0+a_{25}+a_{18}+\cdots)$\\one vector};
+\node[bw] (d) at (10.3,-.6) {largest $\langle v,a_{t+8c}\rangle$\\in each column gives $c_t$};
+\draw[->] (i)--node[note,right]{encode}(v); \draw[->] (v)--node[note,right]{decode}(d);
+\end{tikzpicture}
