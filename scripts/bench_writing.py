@@ -51,6 +51,13 @@ def load(split: str) -> list[tuple[str, str]]:
     return [(tidy(re.sub(r"^\[ ?WP ?\]", "", r["prompt"])), tidy(r["story"])) for r in rows]
 
 
+ASK = (
+    "Two {many} were written for this prompt:\n{prompt}\n\n### {One} A\n{a}\n\n### {One} B\n{b}\n\n"
+    "Which {one} is better as a piece of writing: does it fit the prompt, make sense from start to end, "
+    "and hold interest? Length alone does not matter. Answer with one letter, A or B."
+)
+
+
 class Judge:
     """Probability that the first of two stories is the better one, averaged over both orders."""
 
@@ -61,28 +68,30 @@ class Judge:
         self.model = AutoModelForCausalLM.from_pretrained(
             path, local_files_only=True, dtype=torch.bfloat16, device_map={"": 0}
         ).eval()
-        self.ab = [self.tok.encode(c, add_special_tokens=False)[0] for c in (" A", " B")]
 
     @torch.no_grad()
-    def __call__(self, prompts: list[str], first: list[str], second: list[str]) -> list[float]:
+    def odds(self, asks: list[str], opener: str, letters: str = "AB", size: int = 8) -> torch.Tensor:
+        """(asks, letters) logits of the letter that follows ``opener`` in the model's answer."""
         texts = []
-        for p, a, b in zip(prompts, first, second):
-            for x, y in ((a, b), (b, a)):
-                ask = (
-                    f"Two short stories were written for this prompt:\n{p}\n\n### Story A\n{x}\n\n### Story B\n{y}\n\n"
-                    "Which story is better as a piece of writing: does it fit the prompt, make sense from start to end, "
-                    "and hold interest? Length alone does not matter. Answer with one letter, A or B."
-                )
-                chat = self.tok.apply_chat_template(
-                    [{"role": "user", "content": ask}], tokenize=False, add_generation_prompt=True, enable_thinking=False
-                )
-                # Left to itself it opens with "Okay" and the odds of A and B are noise, so the answer is started for it.
-                texts.append(chat + ("" if "</think>" in chat else "<think>\n\n</think>\n\n") + "The better story is Story")
-        out = []
-        for i in range(0, len(texts), 8):
-            x = self.tok(texts[i : i + 8], return_tensors="pt", padding=True, add_special_tokens=False).to("cuda")
-            out.append(self.model(**x, logits_to_keep=1).logits[:, -1, self.ab].float().softmax(-1)[:, 0])
-        p = torch.cat(out).view(-1, 2)
+        for ask in asks:
+            chat = self.tok.apply_chat_template(
+                [{"role": "user", "content": ask}], tokenize=False, add_generation_prompt=True, enable_thinking=False
+            )
+            # Left to itself it opens with "Okay" and the odds of A and B are noise, so the answer is started for it.
+            texts.append(chat + ("" if "</think>" in chat else "<think>\n\n</think>\n\n") + opener)
+        ids, out = [self.tok.encode(f" {c}", add_special_tokens=False)[0] for c in letters], []
+        for i in range(0, len(texts), size):
+            x = self.tok(texts[i : i + size], return_tensors="pt", padding=True, add_special_tokens=False).to("cuda")
+            out.append(self.model(**x, logits_to_keep=1).logits[:, -1, ids].float())
+        return torch.cat(out)
+
+    def __call__(self, prompts: list[str], first: list[str], second: list[str], many="short stories", one="story") -> list[float]:
+        asks = [
+            ASK.format(many=many, one=one, One=one.capitalize(), prompt=p, a=x, b=y)
+            for p, a, b in zip(prompts, first, second)
+            for x, y in ((a, b), (b, a))
+        ]
+        p = self.odds(asks, f"The better {one} is {one.capitalize()}").softmax(-1)[:, 0].view(-1, 2)
         return ((p[:, 0] + 1 - p[:, 1]) / 2).tolist()
 
 
