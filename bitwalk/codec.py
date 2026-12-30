@@ -90,6 +90,16 @@ class RoPEBitWalkCodec(nn.Module):
                 onehot[..., length:, :] = 0
             return onehot.flatten(-2) @ self.atoms.flatten(0, 1) / used**0.5
 
+    def encode_bits(self, bits: Tensor) -> Tensor:
+        """(..., 2T) bits in [0, 1] -> (..., d), with gradients. Hard bits give exactly ``encode`` of the same int64.
+
+        A bit between 0 and 1 gives the average of the two vectors, weighted by how likely it is to be 1.
+        """
+        with torch.autocast(bits.device.type, enabled=False):
+            low, high = bits.float().unflatten(-1, (-1, 2)).unbind(-1)
+            symbols = torch.stack([(1 - low) * (1 - high), low * (1 - high), (1 - low) * high, low * high], -1)
+            return symbols.flatten(-2) @ self.atoms.flatten(0, 1) / self.steps**0.5
+
     def scores(self, v: Tensor) -> Tensor:
         """(..., d) -> (..., T, 4) matched-filter scores <R_t^T v, u_c>."""
         with torch.autocast(v.device.type, enabled=False):

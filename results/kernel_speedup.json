@@ -1,0 +1,182 @@
+{
+  "args": {
+    "k": [
+      16,
+      32,
+      64
+    ],
+    "batch": [
+      1,
+      8
+    ],
+    "prompt": 140,
+    "thoughts": 64,
+    "repeats": 5,
+    "memory_gb": 1.3,
+    "out": "results/kernel_speedup"
+  },
+  "rollouts": {
+    "1 | 16 | PyTorch eager": {
+      "forward": 2.2483433749584947,
+      "forward_mb": 56.0,
+      "both": 5.182356875593541,
+      "both_mb": 104.0
+    },
+    "1 | 16 | Triton kernels": {
+      "forward": 2.0458555618461105,
+      "forward_mb": 56.0,
+      "both": 4.714330875685846,
+      "both_mb": 106.0
+    },
+    "1 | 16 | CUDA Graph": {
+      "forward": 0.46166893753252225,
+      "forward_mb": 96.0,
+      "both": 1.2294401249164366,
+      "both_mb": 288.0
+    },
+    "1 | 16 | Triton + CUDA Graph": {
+      "forward": 0.40932018782768864,
+      "forward_mb": 96.0,
+      "both": 1.1545571878741612,
+      "both_mb": 286.0
+    },
+    "1 | 32 | PyTorch eager": {
+      "forward": 2.2584641874345834,
+      "forward_mb": 56.0,
+      "both": 5.08673650028868,
+      "both_mb": 106.0
+    },
+    "1 | 32 | Triton kernels": {
+      "forward": 2.010348093790526,
+      "forward_mb": 56.0,
+      "both": 4.68593190635147,
+      "both_mb": 108.0
+    },
+    "1 | 32 | CUDA Graph": {
+      "forward": 0.4450264377737767,
+      "forward_mb": 96.0,
+      "both": 1.2121716872570687,
+      "both_mb": 404.0
+    },
+    "1 | 32 | Triton + CUDA Graph": {
+      "forward": 0.39946862489159685,
+      "forward_mb": 96.0,
+      "both": 1.1482702811917989,
+      "both_mb": 406.0
+    },
+    "1 | 64 | PyTorch eager": {
+      "forward": 2.2213946717783983,
+      "forward_mb": 56.0,
+      "both": 5.070308093763742,
+      "both_mb": 112.0
+    },
+    "1 | 64 | Triton kernels": {
+      "forward": 2.0019643593514047,
+      "forward_mb": 56.0,
+      "both": 4.836146828210985,
+      "both_mb": 112.0
+    },
+    "1 | 64 | CUDA Graph": {
+      "forward": 0.45183295310380345,
+      "forward_mb": 98.0,
+      "both": 1.1980470469552529,
+      "both_mb": 638.0
+    },
+    "1 | 64 | Triton + CUDA Graph": {
+      "forward": 0.40301440617440676,
+      "forward_mb": 96.0,
+      "both": 1.1425569375660416,
+      "both_mb": 638.0
+    },
+    "8 | 16 | PyTorch eager": {
+      "forward": 2.245976999802224,
+      "forward_mb": 56.0,
+      "both": 4.968972750248213,
+      "both_mb": 122.0
+    },
+    "8 | 16 | Triton kernels": {
+      "forward": 2.016458437537949,
+      "forward_mb": 56.0,
+      "both": 4.714034062089922,
+      "both_mb": 122.0
+    },
+    "8 | 16 | CUDA Graph": {
+      "forward": 0.49382881297788117,
+      "forward_mb": 94.0,
+      "both": 1.317121062129445,
+      "both_mb": 338.0
+    },
+    "8 | 16 | Triton + CUDA Graph": {
+      "forward": 0.43588749940681737,
+      "forward_mb": 94.0,
+      "both": 1.2338991873548366,
+      "both_mb": 336.0
+    },
+    "8 | 32 | PyTorch eager": {
+      "forward": 2.2124636561784428,
+      "forward_mb": 56.0,
+      "both": 4.9417469372201595,
+      "both_mb": 138.0
+    },
+    "8 | 32 | Triton kernels": {
+      "forward": 2.0116568125558842,
+      "forward_mb": 56.0,
+      "both": 4.734234937131987,
+      "both_mb": 138.0
+    },
+    "8 | 32 | CUDA Graph": {
+      "forward": 0.4785638748217025,
+      "forward_mb": 98.0,
+      "both": 1.3199120003264397,
+      "both_mb": 462.0
+    },
+    "8 | 32 | Triton + CUDA Graph": {
+      "forward": 0.430589906500245,
+      "forward_mb": 98.0,
+      "both": 1.2177015623819898,
+      "both_mb": 468.0
+    },
+    "8 | 64 | PyTorch eager": {
+      "forward": 2.2192739218098723,
+      "forward_mb": 58.0,
+      "both": 5.078416624883175,
+      "both_mb": 168.0
+    },
+    "8 | 64 | Triton kernels": {
+      "forward": 1.9965673907336168,
+      "forward_mb": 58.0,
+      "both": 4.792267500079106,
+      "both_mb": 168.0
+    },
+    "8 | 64 | CUDA Graph": {
+      "forward": 0.4711894061983912,
+      "forward_mb": 100.0,
+      "both": 1.2784707655555394,
+      "both_mb": 728.0
+    },
+    "8 | 64 | Triton + CUDA Graph": {
+      "forward": 0.4279187655811256,
+      "forward_mb": 100.0,
+      "both": 1.2094915937268524,
+      "both_mb": 722.0
+    }
+  },
+  "operations": {
+    "Logits to int64 (`fused_ste_bitpack`) | plain": {
+      "forward": 0.18035064000287093,
+      "both": 0.25637626997195184
+    },
+    "Logits to int64 (`fused_ste_bitpack`) | fused": {
+      "forward": 0.01603385986527428,
+      "both": 0.08578126988140866
+    },
+    "Int64 to rotary vector (`fused_int64_rope_embed`) | plain": {
+      "forward": 0.0629918799677398,
+      "both": 0.23977713994099759
+    },
+    "Int64 to rotary vector (`fused_int64_rope_embed`) | fused": {
+      "forward": 0.014834280009381473,
+      "both": 0.07580973004223779
+    }
+  }
+}

@@ -35,10 +35,14 @@ class ThoughtQuantizerHead(nn.Module):
         self.steps, self.temperature = steps, temperature
         self.out = nn.Linear(d_llm, 4 * steps)
 
+    def logits(self, hidden: Tensor) -> Tensor:
+        """(..., d_llm) -> (..., T, 4)"""
+        # Normalised and tripled so that the choices outweigh the noise from the start; without it nothing was learned.
+        return 3 * self.out(F.layer_norm(hidden.float(), hidden.shape[-1:])).unflatten(-1, (self.steps, 4))
+
     def forward(self, hidden: Tensor, samples: int, greedy_first: bool = False) -> tuple[Tensor, Tensor]:
         """(n, d_llm) -> one-hot symbols (n, samples, T, 4) and the mean entropy."""
-        # Normalised and tripled so that the choices outweigh the noise from the start; without it nothing was learned.
-        logits = 3 * self.out(F.layer_norm(hidden.float(), hidden.shape[-1:])).unflatten(-1, (self.steps, 4))
+        logits = self.logits(hidden)
         logp = logits.log_softmax(-1)
         many = logits[:, None].expand(-1, samples, -1, -1)
         if samples == 1:

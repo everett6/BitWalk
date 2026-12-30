@@ -30,7 +30,9 @@ Python tasks that need 36--48 moves, chained soft tokens reach 57.0\% and text 9
 keep one rule over 16{,}384 tokens in constant memory, but mostly lose four; eight picked key-value pairs per chunk keep them in 57 times less memory than the full cache. On mathematics, writing and GPU
 kernels, where no checker exists, the plan is not shown to help. The method is a compact way to pass a verified plan to
 a model. Without a planner, a model that swaps written steps for its own 64-bit thoughts in stages follows chains of up to 16 steps
-with 100\% accuracy on one synthetic task and solves a second one, but fails on a third; nothing is shown for reasoning in general.
+with 100\% accuracy on one synthetic task and solves a second one, but fails on long mazes and largely on adding up numbers; nothing is shown for reasoning in general.
+As a memory and message format the integer does better: two agents taught to exchange 64-bit packets answer 100\% of questions about each other's facts, against
+1.2\% with the packets of another pair.
 \end{abstract}
 
 \section{Introduction}
@@ -53,6 +55,7 @@ one soft token.
 \item Benchmarks with controls on planning, long plans in Python code, mathematics, writing, GPU kernels, weight-slider conditioning and long-context memory,
 including the results that do not favour the method.
 \item Tests of hidden thoughts made by the model itself, with controls that show when it ignores them and when it depends on them.
+\item Tests of the parts around the model: a small memory for a coding agent, packets between two agents, and a lookup table for stored facts.
 \end{itemize}
 
 \section{Architecture}
@@ -81,7 +84,7 @@ move, and gradients pass through as if the choice were smooth. The new integer g
 same codec and bridge and becomes the next input (Section~\ref{sec:thoughts}).
 
 \paragraph{Side modules.} Weight sliders use a small state to change the weights of the model instead of its input (Section~\ref{sec:sliders}). The
-repository also holds a swarm search and an engram memory; these have unit tests only and no result here depends on them.
+message bus between agents, the lookup table and the agent memory are tested in Section~\ref{sec:system}.
 
 \begin{figure}[t]
 \centering
@@ -479,6 +482,81 @@ it scores 4.9\%, so it depends on its thoughts. The tree adds nothing: 99.3\% an
 The two kept paths always hold different thoughts, but on long problems at least one of them is right only 0.9 points more often than the single
 path, so there is little to choose from. State tracking stayed at 0\%: it never passed the first stage of training, so it does not test the search.
 
+\subsection{Two planes of thoughts on long mazes}
+One 64-bit macro thought plans the rooms to cross, and one micro thought per room plans the moves. The written answer sees only the thoughts. The test uses 128 unseen
+$16\times16$ mazes of 16 rooms with one route of 36 to 48 moves; a pass needs every move right (Table~\ref{tab:maze}).
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Arm & 36--48 moves & Any length from 4 & Thoughts right\\
+\midrule
+Text chain of thought & 50.8 & 62.5 & --\\
+64-bit thoughts, one plane & 0.0 & 0.0 & 0.4\\
+64-bit thoughts, two planes & 0.0 & 0.0 & 0.8\\
+Control: macro thought of another maze & 0.0 & 0.0 & 0.1\\
+\bottomrule
+\end{tabular}
+\caption{Long mazes (\%), 12{,}000 training steps per arm.}
+\label{tab:maze}
+\end{table}
+
+Both thinking arms fail. Their training loss ends at 0.66 and 0.93, so they never learned the task, and the test cannot say whether two planes beat one. We first blamed
+the size of a thought, up to 16 moves at once. A follow-up on the same mazes gives the flat chain only 2 moves per thought, without and with the cell it reaches. Both versions again score 0.0\%, and
+9.4\% and 10.2\% of their thoughts are right, where guessing without turning back gives about 11\%. Smaller thoughts alone are therefore not enough. One difference to the tasks where
+hidden thoughts did work was not tested: there, training starts from written steps and takes them away in stages; here it does not. The maze format was redesigned
+twice after early runs in which no arm learned.
+
+\subsection{A 1.5B reasoning model}
+We repeat deduction on DeepSeek-R1-Distill-Qwen-1.5B (Table~\ref{tab:big}). Training shows 2--4 steps; no token after the first thought sees the question.
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Arm & 2--4 steps & 5--6 steps & Swapped thoughts \\
+\midrule
+Untrained, own long reasoning & 3.4 & 3.5 & -- \\
+Direct answer & 48.2 & 50.4 & -- \\
+Written steps & 100.0 & 100.0 & -- \\
+Coconut, free vectors & 100.0 & 50.0 & 4.9 / 7.8 \\
+BitWalk, first version & 25.8 & 10.2 & 8.3 / 8.2 \\
+BitWalk, learned bits & 100.0 & 77.0 & 6.0 / 7.0 \\
+\bottomrule
+\end{tabular}
+\caption{Deduction on the 1.5B model, correct answers (\%). 128 unseen problems per number of steps; 5--6 steps never occur in training.}
+\label{tab:big}
+\end{table}
+In the last arm no rule fixes what a bit means: 64 numbers from the hidden state are cut to their signs, with a straight-through gradient, and a small head used
+only in training reads the written step back out of the bits. These thoughts carry over to longer problems better than free vectors. The comparison is not even, however.
+This arm was designed after the first BitWalk arm had failed on the same task, and Coconut had no such head and none of its 3,200 extra problems per new thought. All arms with hidden thoughts
+trained for 12,000 steps, the others for 6,000. The untrained model was cut off at 1,024 tokens. Written steps remain best.
+
+\subsection{A thinking core beside the model}
+Here the 0.5B model is frozen and reads the prompt once. Four small layers with 8.0 million parameters then step from two 64-bit integers to the next two, looking facts up in the prompt,
+and the model writes the answer from two soft tokens. Training shows 2--8 steps (Table~\ref{tab:core}).
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrrrr}
+\toprule
+Task & 4 steps & 8 & 16 & 32 & 64 \\
+\midrule
+Chain & 100.0 & 99.2 & 99.2 & 99.6 & 97.7 \\
+Chain, swapped thoughts & 2.7 & 1.2 & 3.1 & 3.9 & 2.7 \\
+Sums & 73.8 & 60.2 & 45.7 & 32.4 & 17.2 \\
+Sums, swapped thoughts & 10.2 & 9.4 & 10.9 & 7.8 & 10.5 \\
+\bottomrule
+\end{tabular}
+\caption{The thinking core, correct answers (\%), 256 unseen problems per length. A guess gives about 5\% on chain and 10\% on sums.}
+\label{tab:core}
+\end{table}
+On chain the core holds up at eight times the longest training length. Sums works only in part: the first step is right 98\% of the time and errors then add up. Three earlier versions stayed at guessing on sums. The core now
+sees the four words before each word, starts on lists of 4 lines that grow to 20, whitens the word vectors, because digits are nearly parallel (cosine 0.71, letters 0.37), and
+learns to read the prompt at four times the earlier rate. The comparisons with free vectors, written steps and a tree in the same layers have not been run.
+
+Python spends more time launching the operations of a step than the GPU spends on them. Recording all 64 steps as one CUDA graph cuts a step from 2.22 to 0.45~ms, and from 5.07 to 1.20~ms with the backward pass.
+Two fused kernels for packing and encoding bring this to 0.40 and 1.14~ms. A recorded training graph reserves 638~MB instead of 112~MB.
+
 \section{Tasks without a rule checker}
 Mathematics, story writing and GPU kernels offer nothing to search against, so the proposer must guess a plan (Table~\ref{tab:open}).
 
@@ -515,6 +593,37 @@ match it, against 26.6\% with a wrong arc (difference 4.6 points, 0.6 to 8.6). T
 pairs. All training texts are stories, and on the dilemmas the chosen arc wins only 23.4\% against the normal model and plain fine-tuning 15.6\%.
 The same 4B model labels the beats and judges the texts.
 
+\section{Memory and messages around the model}
+\label{sec:system}
+\paragraph{A coding agent with a small memory.} The agent repairs two bugs in a small generated repository by running shell commands. Old turns are kept as eight picked key-value
+pairs per chunk and one 64-bit record instead of the full cache (Table~\ref{tab:agent}). The memory of old turns shrinks 29 times and the agent still resolves 96.9\% of 64 unseen repositories. The peak
+of the whole program falls by only 8\%, because the model takes most of it, and the time is the same. A first version resolved 46.9\% on 64 other repositories: it copied numbers wrongly from the
+compressed task text, which is now kept in full. The effect of the 64-bit record alone was not tested.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+Agent & Resolved (\%) & Old turns (MB) & Peak (MB) & Time (s)\\
+\midrule
+Full cache, not trained & 0.0 & 218.4 & 1{,}702 & 2.5\\
+Full cache & 100.0 & 66.0 & 1{,}211 & 1.7\\
+Picked pairs (harness) & 96.9 & 2.3 & 1{,}110 & 1.7\\
+Control: random pairs & 15.6 & 2.5 & 1{,}117 & 1.9\\
+\bottomrule
+\end{tabular}
+\caption{Coding agent on 64 unseen generated repositories with 55 tests each.}
+\label{tab:agent}
+\end{table}
+
+\paragraph{Two agents that exchange integers.} Each agent holds 16 private facts and is asked about a fact of the other. The first packet asks for a name, the second replies with the number.
+Over 128 pairs the agents answer 100.0\% correctly, as does one agent that sees all 32 facts; with the packets of another pair they score 1.2\%. The agents did not find this
+scheme: training gives the right packets as targets, and at the test they write their own. An earlier version without these targets scored 1.2\%, no better than its control.
+
+\paragraph{A lookup table for facts.} A table in CPU memory, addressed by the words of the prompt, stores 5{,}000 made-up API signatures while the model stays frozen. On 128 of them, asked in new wording, it
+recalls 89.1\%, against 3.9\% for LoRA and 3.1\% for LoRA at ten times the learning rate (93.0\% in the training wording). With shuffled rows it recalls 0\%.
+It trains 303{,}104 numbers on the GPU against 1{,}081{,}344 for LoRA, plus a 64~MB table. This is recall of stored facts, not reasoning.
+
 \section{Related work}
 \paragraph{Soft tokens and adapters.} Prompt tuning~\cite{prompt} learns fixed input vectors per task; here the vector is computed from a discrete plan and can be
 decoded again. The code builds on rotary position embeddings~\cite{rope}. The model is adapted with LoRA~\cite{lora}, and the sliders are a small
@@ -531,15 +640,16 @@ in this paper comes from a file in \texttt{results/}, and \texttt{scripts/make\_
 script headers name their sources.
 
 \section{Limitations}
-All results use one seed, except the staged hidden thoughts on the chain task (two seeds), and, except for the writing judge, one 0.5B model. The mazes, grids, name-the-robot and hidden-thought tasks are
-synthetic and have cheap exact solvers. Text plans were about as good or better wherever we compared them. We found no evidence
+All results use one seed, except the staged hidden thoughts on the chain task (two seeds). Nearly all use a 0.5B model; one uses a 1.5B model. Several arms were redesigned after a failed run on the same task, as the text says. The mazes, grids, name-the-robot, hidden-thought, agent and message tasks are
+synthetic, and most have cheap exact solvers. The generated repositories are much simpler than real ones. Text plans were about as good or better wherever we compared them. We found no evidence
 that the method improves the reasoning of the model in general. With a planner, it moves a plan into the model, and a checker finds the plan.
 
 \section{Conclusion}
 A plan of 32 two-bit moves fits exactly in one vector, and a small language model can read it from one soft token. Plans
 from a verified search make the model much better at puzzles, but the search deserves the credit, and plain text carries
 the plan equally well, and better when plans are long. Without a planner, the model uses 64-bit thoughts of its own only
-after staged training, which works on two synthetic tasks and fails on a third.
+after staged training, which works on two synthetic tasks and fails on long mazes and, inside the model itself, on a third. Small picked memories and taught 64-bit
+messages work well on synthetic tests. On a 1.5B model, learned 64-bit thoughts reached longer deductions than free vectors, in one seed and with extra training help. A small core beside a frozen model follows chains for 64 steps, but adds numbers reliably only for the first few.
 
 \begin{thebibliography}{99}\small
 \bibitem{coconut} S. Hao et al. Training large language models to reason in a continuous latent space. arXiv:2412.06769.

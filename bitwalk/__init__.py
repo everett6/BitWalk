@@ -3,30 +3,38 @@
 from .bridge import BitWalkSoftTokenBridge, forced_latent_alignment_step
 from .codec import CODEBOOKS, RoPEBitWalkCodec, Stacked25DConnector, Step0Router
 from .engram import ArtificialEngramModule
+from .fsq_language import LearnedBitWalkFSQ
+from .harness import BitWalkAgentHarness
 from .hypernet import RecurrentBitWalkHyperContext, ZeroBloatBitWalkHyperAdapter, build_svd_kitchen_basis
 from .kv_graph import KVNodeGraph
 from .latent_tree import BitWalkTreeReasoner, LatentValueHead, ThoughtQuantizerHead
 from .rubric_planner import RubricCritic
 from .rl import LatentBitWalkGRUProposer, ReplayGoals, evolve, grpo_rl_step
+from .stacked_25d import Stacked25DReasoner
 from .swarm import LatentAgentSwarm, SubtractiveMatrixGrader, SwarmRoPECodec
+from .thinking_core import BitWalkThinkingCore
 from .unified_engine import HybridTokenLatentRunner, SketchBridgeArchitect
 
 __all__ = [
     "CODEBOOKS",
     "ArtificialEngramModule",
+    "BitWalkAgentHarness",
     "BitWalkSoftTokenBridge",
+    "BitWalkThinkingCore",
     "BitWalkTreeReasoner",
     "HybridTokenLatentRunner",
     "KVNodeGraph",
     "LatentAgentSwarm",
     "LatentBitWalkGRUProposer",
     "LatentValueHead",
+    "LearnedBitWalkFSQ",
     "RecurrentBitWalkHyperContext",
     "ReplayGoals",
     "RoPEBitWalkCodec",
     "RubricCritic",
     "SketchBridgeArchitect",
     "Stacked25DConnector",
+    "Stacked25DReasoner",
     "Step0Router",
     "SubtractiveMatrixGrader",
     "SwarmRoPECodec",

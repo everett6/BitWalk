@@ -30,17 +30,18 @@ class KVNodeGraph(nn.Module):
         self.project = nn.Linear(d, torch.Size(self.shape).numel(), bias=False)
         nn.init.zeros_(self.project.weight)
 
-    def read(self, body: nn.Module, ids: Tensor, chunk: int = 512, soft: bool = False, at_random: bool = False, mask: Tensor | None = None) -> tuple[Tensor, Tensor | None]:
+    def read(self, body: nn.Module, ids: Tensor, chunk: int = 512, soft: bool = False, at_random: bool = False, mask: Tensor | None = None, begin: int = 0) -> tuple[Tensor, Tensor | None]:
         """(B, L) ids -> nodes (B, N, layers, 2, heads, head_dim) and, if ``soft``, their log weights (B, N).
 
         ``soft`` keeps every token but gives each chunk a total attention weight of ``k``, so the gate can learn from
         tokens it would drop. ``at_random`` is a control that ignores the gate. ``mask`` (B, L) is False
-        for padding at the end of a chunk, which never becomes a node if the chunk has ``k`` real tokens.
+        for padding at the end of a chunk, which never becomes a node if the chunk has ``k`` real tokens. ``begin`` is
+        where ``ids`` start in the full text; pass it to add chunks to nodes that were read before.
         """
         nodes, weights = [], []
         for start in range(0, ids.shape[1], chunk):
             x = ids[:, start : start + chunk]
-            position = torch.arange(start, start + x.shape[1], device=ids.device)[None]
+            position = torch.arange(begin + start, begin + start + x.shape[1], device=ids.device)[None]
             out = body(input_ids=x, position_ids=position, use_cache=True)
             kv = torch.stack([torch.stack([layer.keys, layer.values], 1) for layer in out.past_key_values.layers], 1)
             kv = kv.permute(0, 4, 1, 2, 3, 5)  # tokens first
@@ -49,13 +50,13 @@ class KVNodeGraph(nn.Module):
                 score = score.masked_fill(~mask[:, start : start + chunk], -torch.inf)
             if soft:
                 weight = (self.k * score.softmax(-1)).clamp(1e-6, 1).log()
-                weights.append(torch.cat([torch.zeros_like(weight[:, :1]), weight[:, 1:]], 1) if start == 0 else weight)
+                weights.append(torch.cat([torch.zeros_like(weight[:, :1]), weight[:, 1:]], 1) if begin + start == 0 else weight)
                 nodes.append(kv)
                 continue
             score = torch.rand_like(score) if at_random else score
-            if start == 0:
+            if begin + start == 0:
                 score = score.index_fill(1, torch.tensor([0], device=ids.device), torch.inf)
-            keep = score.topk(self.k + (start == 0), 1).indices.sort(1).values
+            keep = score.topk(self.k + (begin + start == 0), 1).indices.sort(1).values
             nodes.append(kv[torch.arange(len(x), device=ids.device)[:, None], keep])
         if soft:
             return torch.cat(nodes, 1), torch.cat(weights, 1)
@@ -82,14 +83,19 @@ class KVNodeGraph(nn.Module):
         return self.codec.pack_int64(torch.stack(symbols, -1)), other
 
     @staticmethod
-    def ask(model: nn.Module, graph: Tensor, query: Tensor, position: int, weights: Tensor | None = None) -> Tensor:
-        """Next-token logits (B, vocabulary) after ``query``, whose first token stands at ``position`` in the full text."""
-        cache, q = DynamicCache(), query.shape[1]
+    def attach(graph: Tensor, q: int, weights: Tensor | None = None) -> tuple[DynamicCache, Tensor | None]:
+        """The nodes as a cache, and the attention mask that ``q`` new tokens need if the nodes are weighted."""
+        cache = DynamicCache()
         for i, layer in enumerate(graph.unbind(2)):
             cache.update(layer[:, :, 0].transpose(1, 2), layer[:, :, 1].transpose(1, 2), i)
-        mask = None
-        if weights is not None:
-            own = torch.full((q, q), -torch.inf, device=query.device).triu(1)
-            mask = torch.cat([weights[:, None].expand(-1, q, -1), own.expand(len(query), -1, -1)], -1)[:, None].to(graph.dtype)
-        where = torch.arange(position, position + q, device=query.device)[None]
+        if weights is None:
+            return cache, None
+        own = torch.full((q, q), -torch.inf, device=graph.device).triu(1)
+        return cache, torch.cat([weights[:, None].expand(-1, q, -1), own.expand(len(graph), -1, -1)], -1)[:, None].to(graph.dtype)
+
+    @staticmethod
+    def ask(model: nn.Module, graph: Tensor, query: Tensor, position: int, weights: Tensor | None = None) -> Tensor:
+        """Next-token logits (B, vocabulary) after ``query``, whose first token stands at ``position`` in the full text."""
+        cache, mask = KVNodeGraph.attach(graph, query.shape[1], weights)
+        where = torch.arange(position, position + query.shape[1], device=query.device)[None]
         return model(input_ids=query, position_ids=where, past_key_values=cache, attention_mask=mask, logits_to_keep=1).logits[:, -1]

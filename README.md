@@ -1,9 +1,102 @@
 # BitWalk
 
-Packs a plan of up to 32 two-bit moves into one `int64`, embeds it with rotary superposition, and feeds it to a
-language model as a single soft token.
+BitWalk is a research project about one question: **can a language model think or plan in single 64-bit integers instead of written
+text?** A plan of up to 32 steps is packed into one `int64`, turned into one vector without any loss, and given to the model as one
+*soft token* (a vector that takes the place of a word). The repository holds the PyTorch code, 27 benchmark scripts with controls, and every
+result, including the ones that failed. Everything ran on one desktop GPU, an RTX 5070 with 12 GB.
 
 ![A planner or the model itself fills an int64; codec and bridge turn it into one soft token](results/figures/architecture.png)
+
+**Contents:** [Main results](#main-results) · [How it works](#how-it-works) · [Setup](#setup) · [Examples](#examples) ·
+[Project layout](#project-layout) · [All results](#all-results) · [Reproduce](#reproduce) · [Limits](#limits) · [License](#license)
+
+## Main results
+
+"Control" is the simplest thing that could explain the result without BitWalk.
+
+| Question | BitWalk | Compared with | Verdict |
+|---|---|---|---|
+| Does a 32-step plan survive as one vector? | 100% of plans recovered | 0% with the original frequencies | **Yes**, with a proof |
+| Can a model follow a plan it only gets as one soft token? | 100% | 0% without the plan; 100% as text | **Yes**, but text is as good |
+| Does search plus a soft token solve grid puzzles? | 97.3% | 35.5% written reasoning; 97.1% search without the LLM | **Yes**, thanks to the search |
+| Can hidden `int64` thoughts follow a chain? (0.5B model) | 100% at 1-16 steps | 6% with another question's thoughts | **Yes**, after staged training |
+| Do they go further than training? (1.5B model, deduction) | 77.0% at 5-6 steps, trained on 2-4 | Coconut 50.0%; written steps 100% | **Better than Coconut**, one seed |
+| Can small extra layers think alone for 64 steps? | chain 97.7%, sums 17.2% | 2.7% and 10.5% with another problem's thoughts | **Chain yes, sums only partly** |
+| Can two agents talk in `int64` packets? | 100% | 1.2% with another pair's packets | **Yes**, after being taught |
+| Can a coding agent keep a small memory? | 96.9% with 2.3 MB | 100% with 66 MB | **Yes**, on small made-up repositories |
+| Does a lookup table recall new facts? | 89.1% | 3.9% LoRA | **Yes**, facts only |
+| Does recording the core on the GPU make it faster? | 0.40 ms per step | 2.22 ms in plain PyTorch | **Yes**, 4 to 6 times |
+| Does tree search over hidden thoughts help? | 82.4% | 82.4% with one path | **No** |
+| Does a plan help maths? | 6.8% | 8.6% normal model | **No** |
+| Does a plan help writing or GPU kernels? | level with plain fine-tuning | | **Not shown** |
+| Do hidden thoughts solve long mazes? | 0.0% | 50.8% written reasoning | **No** |
+
+**In short:** the packing is exact, models can read it, and hidden `int64` thoughts do work on simple made-up tasks when training
+forces the model to use them. Written steps are still as good as hidden thoughts or better in every test, and nothing here shows better
+reasoning in general.
+
+## How it works
+
+### 1. Pack: 32 choices in one integer
+
+Each step is one of four symbols, so it needs two bits, and 32 steps fill one `int64`. What the symbols mean depends on the task:
+up, down, left, right in a maze, or kinds of code blocks in a program.
+
+```text
+step      0   1   2   3  ...  31
+symbol    2   0   3   1  ...   1
+bits     10  00  11  01  ...  01   ->  one int64
+```
+
+### 2. Encode: one vector without loss
+
+Every symbol has a basis vector. Step `t` rotates it by its own angles, and all 32 rotated vectors are added up:
+
+```text
+v = 1/sqrt(T) * sum over t of  Rotate_t( basis[symbol_t] )
+```
+
+This is the idea behind rotary position codes (RoPE). With the usual RoPE frequencies, neighbouring steps look nearly the same and the
+sum cannot be taken apart again. The default `mode="exact"` spaces the frequencies evenly, so the steps do not disturb each other at
+all. Decoding is then exact if `4T <= D`, or `4T <= 2D` when `T` divides `D`. For 32 steps, 128 numbers are enough.
+
+### 3. Bridge: a vector the model can read
+
+`BitWalkSoftTokenBridge` is a small network that turns the vector into something shaped like one of the model's word embeddings. It
+goes in front of the prompt or the answer as one soft token. The model is trained with LoRA (small added weights) to act on it.
+
+### 4. Where the integer comes from
+
+| Source | How | Code |
+|---|---|---|
+| Search with a rule checker | Many packed plans at once are changed by bit operations on the GPU and scored by the rules | `rl.py`, `grid.py`, `boxoban.py`, `ppnl.py` |
+| The model itself | Its hidden state is snapped to 64 bits, and the vector becomes its next input: a *hidden thought* | `latent_tree.py`, `fsq_language.py` |
+| A thinking core | Small layers read the prompt once and then step from `int64` to `int64` without the model | `thinking_core.py` |
+
+### 5. Thoughts in the model's own language
+
+With `LearnedBitWalkFSQ` nobody decides what a bit means. The hidden state gives 64 numbers, and each becomes a bit by its sign. A
+hard sign has no gradient, so training uses the gradient of a smooth curve instead (a *straight-through estimator*). A small head that
+exists only in training must read the written step back out of the bits, which gives the bits a reason to mean something.
+
+### 6. The thinking core
+
+```text
+prompt -> frozen LLM (once) -> registers -> step -> step -> ... -> registers -> soft tokens -> LLM writes the answer
+                                               int64    int64
+```
+
+`BitWalkThinkingCore` has four small layers, about 8 million numbers. Two *registers* (two `int64`) hold the current thought, and
+every step looks facts up in the prompt. All steps share the same weights, and the core never learns which step it is on. The snap to
+`int64` after each step also removes small errors before the next one.
+
+### Keeping the tests honest
+
+- **Swapped thoughts:** the model gets another problem's thoughts. If the score stays the same, it was ignoring them. This caught two
+  early versions that looked good and were not.
+- **Same search without the LLM,** and **the same plan as text,** to see which part deserves the credit.
+- **Unseen problems,** often longer than any in training.
+- Failed runs, redesigns and their reasons are written down next to the results.
 
 ## Setup
 
@@ -17,7 +110,10 @@ The torchaudio line matters: base conda has 2.11 next to torch 2.10, which break
 On a clean machine use `pip install -r requirements.txt` instead. Benchmarks that run generated code need Linux and
 the `bwrap` program (package `bubblewrap`).
 
-## Run
+Developed and tested with Python 3.14 and PyTorch 2.10. You also need, for the benchmarks, an NVIDIA GPU with 12 GB. The library and its tests also run on
+the CPU. Models are never downloaded by surprise: scripts stop and say so unless you pass `--allow_download`.
+
+Check that it works, then try the two shortest benchmarks:
 
 ```bash
 .venv/bin/python -m pytest -v
@@ -25,7 +121,109 @@ the `bwrap` program (package `bubblewrap`).
 .venv/bin/python scripts/bench_paper1_ablation.py   # ~8 min; add --allow_download if the model is not cached
 ```
 
-## Results (RTX 5070)
+## Examples
+
+**Pack, encode and decode a plan.** Runs on the CPU in a second.
+
+```python
+import torch
+from bitwalk import RoPEBitWalkCodec
+
+codec = RoPEBitWalkCodec(d=256, steps=32)
+symbols = torch.randint(0, 4, (1000, 32))    # 1,000 plans of 32 steps, each step 0-3
+paths = codec.pack_int64(symbols)            # 1,000 int64 numbers
+vectors = codec.encode(paths)                # (1000, 256)
+assert codec.decode(vectors).equal(paths)    # nothing was lost
+```
+
+**Turn a plan into a soft token.** `embedding` is the word table of your model.
+
+```python
+from bitwalk import BitWalkSoftTokenBridge
+
+embedding = torch.randn(1000, 896)           # model.get_input_embeddings().weight in real use
+soft = BitWalkSoftTokenBridge(256, embedding)(vectors)    # one soft token per plan
+```
+
+**Let hidden states choose their own bits.**
+
+```python
+from bitwalk import LearnedBitWalkFSQ
+
+language = LearnedBitWalkFSQ(d_hidden=896)
+hidden = torch.randn(8, 896, requires_grad=True)
+vector, codes, bits, logits = language(hidden)    # codes: one int64 each
+vector.sum().backward()                           # gradients reach the hidden states
+```
+
+**Think 64 steps without the language model.** Untrained here, so the thoughts mean nothing yet.
+
+```python
+from bitwalk import BitWalkThinkingCore
+
+core = BitWalkThinkingCore(embedding)
+states, words, mask = torch.randn(2, 20, 896), torch.randn(2, 20, 896), torch.ones(2, 20, dtype=torch.long)
+start, memory = core.begin(states, words, mask)               # the LLM's last states and word vectors of the prompt
+thoughts = core.think(start, memory, mask, steps=64)          # add use_cuda_graph=True on a GPU
+soft_tokens = core.decode(thoughts[-1].v[:, 0])               # what the LLM sees before it answers
+```
+
+### Use it from OpenCode
+
+`bitwalk/server.py` serves the coding agent on `http://localhost:8000/v1` (this computer only). It needs the checkpoint that
+`scripts/bench_harness_coding.py` saves. Put this in `opencode.json`:
+
+```bash
+.venv/bin/python -m bitwalk.server
+```
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "bitwalk": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "BitWalk (local)",
+      "options": { "baseURL": "http://localhost:8000/v1" },
+      "models": { "bitwalk": { "name": "BitWalk harness" } }
+    }
+  },
+  "model": "bitwalk/bitwalk"
+}
+```
+
+The server replaces the client's system prompt with its own and uses only the `bash` tool. **OpenCode runs the model's commands directly on your
+computer**, not in the sandbox of the benchmark, so keep its permission questions on. This 0.5B model is trained on small generated
+repositories only.
+
+## Project layout
+
+| File in `bitwalk/` | What it does |
+|---|---|
+| `codec.py` | Packs plans into `int64`, encodes and decodes them exactly, changes them with bit operations |
+| `bridge.py` | Turns a plan vector into a soft token, and trains a model to read it |
+| `fsq_language.py` | 64 learned bits per thought |
+| `thinking_core.py` | Small layers that think from `int64` to `int64`, as one path or a tree |
+| `triton_kernels.py` | Two fused GPU kernels for packing and encoding, with a PyTorch fallback |
+| `latent_tree.py`, `stacked_25d.py` | Hidden thoughts inside the LLM: one path, a tree, or two planes |
+| `rl.py`, `unified_engine.py` | Search over packed plans, and plans longer than one `int64` |
+| `grid.py`, `ppnl.py`, `boxoban.py`, `programs.py` | Rules and search for grids, the PPNL benchmark, Sokoban and list programs |
+| `hypernet.py` | A plan vector that turns weight sliders inside the model |
+| `kv_graph.py` | Long texts as a few picked key-value pairs per chunk |
+| `harness.py`, `server.py` | A small coding agent, and a local server for OpenCode |
+| `swarm.py` | Agents that exchange `int64` packets, and scores that push away from known answers |
+| `engram.py` | A lookup table in normal memory for stored facts |
+| `rubric_planner.py`, `steps.py` | Plans for texts that no rule can check |
+
+`scripts/` holds one file per benchmark, `tests/` the unit tests, `paper/` the paper, and `results/` a table (`.md`) and the raw
+numbers (`.json`) of every run.
+
+## All results
+
+All numbers were measured on the RTX 5070. Unless a table says otherwise, the model is Qwen2.5-Coder-0.5B, each arm has one seed, and
+the problems were never seen in training. "Pass@1" is the share solved on the first try.
+
+### The code itself
 
 **Theorem 1** (`results/theorem1_snr.md`). The original design (θ=50, random basis) recovers 46.8% of symbols and 0% of
 full paths at D=256, T=32. Low θ makes neighbouring steps nearly identical, so cross-talk adds up instead of averaging
@@ -53,6 +251,8 @@ On 512 unseen grid puzzles with shortest solutions of 4 to 28 moves, each search
 HALT removes the wandering after the goal, but **reaches it less often**, and the step penalty makes that worse: on puzzles of 21-28 moves
 it solves 4.4%, against 21.3% with fixed walks. Zeroing changes nothing here because the LLM already copies every plan that the search
 solves. The same searches without the LLM solve exactly as many puzzles.
+
+### Plans as a soft token
 
 **Phase 1 ablation** (`results/paper1_ablation.md`). Qwen2.5-Coder-0.5B, 12-move plans, 512 unseen plans, one seed.
 
@@ -149,6 +349,8 @@ plan for themselves always trained for 600 steps. Plain breadth-first search fin
 
 The grader helps, but a one-line check does better. A novel answer here is another route on a small map, not a new idea.
 
+### Memory and weight sliders
+
 **Weight sliders from a hypernetwork** (`results/hypernet_and_context.md`). 32 sliders per weight matrix carry a 12-move plan almost as
 well as the soft token: 96.9% against 100.0% on 128 plans, both with LoRA. Without LoRA they reach 18.0% and 14.1%. The
 sliders need fewer trained numbers (0.89M against 1.18M), but more storage (25.5 MB against 4.5 MB), more training steps and
@@ -185,6 +387,8 @@ spot is eight rules in one chunk, which must share eight nodes. **The BitWalk ed
 single rules, so it gives edges little to do. The graph still grows with the text (0.1 MB per chunk), and peak VRAM includes the model
 (992 MB). The graphs and sliders were trained on this kind of text; the full cache was not trained.
 
+### Tasks without a rule checker
+
 **Maths, writing and GPU kernels.** These have no rule checker to search with, so BitWalk guesses a plan of 31 step types
 learned from training answers. "Fine-tuned" is the same model and data without BitWalk.
 
@@ -217,6 +421,8 @@ points; the best one becomes one soft token. 128 unseen prompts, judged blind in
 The rubric is the weak part: the critic agrees with the builder's own grades on only 55.5% of unseen pairs (chance is 50%). All
 training texts are stories, and on the dilemmas every trained arm we compared with the normal model loses to it. The same 4B model labels the beats and judges.
 
+### Long plans
+
 **Long-horizon planning: Tower of Hanoi** (`results/long_horizon.md`). A small planner proposes 15 moves, one int64 carries
 them to the LLM, the rules play them, and the loop plans again. The rules only tell legal from illegal, not whether a move
 helps. Training uses 3 to 10 disks. Share of 16 starts solved per size:
@@ -233,6 +439,8 @@ The loop runs over 16,000 moves without an error, always on the shortest route. 
 from perfect solutions of this one puzzle, and it scores the same without the LLM. The LLM only copies the plan, so this is
 not latent reasoning. A simple known rule also solves every size. In a first run the planner failed at 12 disks because it
 had always seen empty slots in front of the disks (`results/long_horizon_no_spare_slots.md`); two spare slots fixed that.
+
+### Hidden thoughts
 
 **Tree search inside hidden thoughts** (`results/latent_tree_search.md`). Here nothing outside the LLM plans or checks. At each of
 4 ticks the LLM draws 8 `int64` thoughts from its own hidden state, a learned value head scores them, thoughts like rejected
@@ -299,14 +507,137 @@ points over both tasks), and random branches do as well as the value head. The t
 exists for only 0.9 points more of the problems, so there is almost nothing to pick. Tracking never passed the first stage, so
 0% there means that the training failed, not that search was tested.
 
+**Hidden thoughts in a 1.5B reasoning model** (`results/coconut_showdown_1_5b_deduction.md`). DeepSeek-R1-Distill-Qwen-1.5B on the same kind of
+deduction. Trained on 2-4 steps, 128 unseen problems per number of steps. No token after the first thought can see the question.
+
+| Arm | 2-4 steps | 5-6 steps, never trained | With another problem's thoughts | ms per problem |
+|---|---:|---:|---:|---:|
+| Untrained model, its own long reasoning | 3.4% | 3.5% | | 359 |
+| Direct answer | 48.2% | 50.4% | | 39 |
+| Written steps | 100.0% | 100.0% | | 103 |
+| Coconut: free vectors | 100.0% | 50.0% | 4.9% / 7.8% | 102 |
+| BitWalk, first version | 25.8% | 10.2% | 8.3% / 8.2% | 109 |
+| BitWalk, learned bits | 100.0% | **77.0%** | 6.0% / 7.0% | 124 |
+
+Learned `int64` thoughts carry over to longer problems better than Coconut's free vectors: 96.9% against 57.0% at 5 steps, 57.0% against
+43.0% at 6. **Read this with care.** It is one seed, and the learned arm was designed after the first BitWalk arm had failed on this same
+task. It also got help that Coconut did not: a head that reads the written steps back during training, and 3,200 extra problems for that
+head before each new thought. Arms with hidden thoughts trained for 12,000 steps, the others for 6,000. Written steps still win, and are
+slightly faster here. The untrained model was cut off at 1,024 tokens, which most of its answers reached.
+
+The other half of this benchmark, real school maths from GSM8K, is still running.
+
+**A thinking core beside the LLM** (`results/thinking_core_1path.md`). The 0.5B model is frozen. It reads the prompt once, the core takes all
+steps alone, and the model writes the answer from two soft tokens. Trained on 2 to 8 steps, 256 unseen problems per length:
+
+| Task | 4 steps | 8 | 16 | 32 | 64 |
+|---|---:|---:|---:|---:|---:|
+| Chain: follow a shuffled map | 100.0% | 99.2% | 99.2% | 99.6% | 97.7% |
+| Chain, another problem's thoughts | 2.7% | 1.2% | 3.1% | 3.9% | 2.7% |
+| Sums: follow the map and add numbers | 73.8% | 60.2% | 45.7% | 32.4% | 17.2% |
+| Sums, another problem's thoughts | 10.2% | 9.4% | 10.9% | 7.8% | 10.5% |
+
+Chain holds up to eight times the longest training length. **Sums works only partly:** the first step is right 98% of the time, but errors
+pile up, and by 64 steps little is left. Three earlier versions of sums stayed at guessing (about 10%). What changed:
+
+1. Each word now also sees the four words before it, so a number can be linked to its letter.
+2. Training starts with short lists of 4 lines and grows to 20. Finding one line among 20 is learned late and suddenly, or never.
+3. Digits are pulled apart. To the model all digits are nearly the same word (cosine similarity 0.71, letters 0.37), so the core learned to
+   read letters but not numbers.
+4. The layers that read the prompt learn four times faster than before.
+
+The training loss was still falling at the end, so longer training may help; that was not tested. Only this one arm has run in full. The
+comparison with Coconut in the same layers, written steps and the tree has not.
+
+**Two planes of thoughts** (`Stacked25DReasoner`, `results/stacked_25d.md`). One `int64` plans the rooms to cross, then one per room plans the moves.
+128 unseen 16x16 mazes with one route of 36 to 48 moves:
+
+| Arm | Whole route right | Any length from 4 moves | Thoughts right |
+|---|---:|---:|---:|
+| Text chain of thought | 50.8% | 62.5% | - |
+| Flat chain of `int64` thoughts | 0.0% | 0.0% | 0.4% |
+| Two planes of `int64` thoughts | 0.0% | 0.0% | 0.8% |
+| Control: two planes, room plan of another maze | 0.0% | 0.0% | 0.1% |
+
+**This failed.** Both thinking arms never learned the task (final training loss 0.66 and 0.93, text 0.01), so it cannot say whether two planes beat one.
+We first blamed the size of a thought (up to 16 moves at once), but a follow-up on the same mazes (`results/stacked_25d_small.md`) rules that out as the only cause: with 2 moves per thought
+the flat chain still scores 0.0%, also when each thought stores the cell it reaches. 9.4% and 10.2% of those thoughts are right, and guessing without turning back gives about
+11%. An untested difference: the text arm trains on written steps, and here no written steps are replaced in stages, which is how the hidden thoughts above learned. The maze format
+was redesigned twice after early runs in which no arm learned.
+
+### Agents, packets and lookup
+
+**Coding agent with a small memory** (`BitWalkAgentHarness`, `results/harness_coding.md`). The agent fixes 2 bugs in a small generated repository
+by running shell commands. Old turns are kept as 8 picked key-value pairs per chunk instead of the full cache. 64 unseen repositories:
+
+| Agent | Resolved | Memory of old turns | Peak VRAM | Time per task |
+|---|---:|---:|---:|---:|
+| Full cache, not trained | 0.0% | 218 MB | 1,702 MB | 2.5 s |
+| Full cache | 100.0% | 66 MB | 1,211 MB | 1.7 s |
+| BitWalk harness | 96.9% | 2.3 MB | 1,110 MB | 1.7 s |
+| Control: harness with random key-value pairs | 15.6% | 2.5 MB | 1,117 MB | 1.9 s |
+
+Old turns take 29 times less memory, but the peak drops by only 8% because the model itself takes most of it, and the harness is not faster. The
+first version resolved 46.9% on another 64 repositories: it copied numbers wrongly from the compressed task text, so that text is now
+kept in full. The repositories are much simpler than real ones. The `int64` token is a record of the history; its own effect was not tested.
+
+**Two agents that talk in `int64`** (`results/swarm_engram_llm.md`). Each agent holds 16 private facts and must answer a question about a fact of the
+other. First packet: what I need. Second packet: the reply. 128 pairs:
+
+| Arm | Right answers |
+|---|---:|
+| Two rounds of `int64` packets | 100.0% |
+| Control: packets of another pair | 1.2% |
+| One agent that sees all 32 facts | 100.0% |
+
+The agents did not invent this scheme: they were taught it with the right packets as targets, and write their own in the test. A first version without that
+teaching scored 1.2%, no better than its control.
+
+**A lookup table beside the model** (`ArtificialEngramModule`, same file). 5,000 made-up API signatures, 128 asked in new wording:
+
+| Arm | New wording | Training wording | Trained numbers on the GPU |
+|---|---:|---:|---:|
+| Model alone | 0.0% | 0.0% | 0 |
+| LoRA | 3.9% | 38.3% | 1,081,344 |
+| LoRA, 10 x the learning rate | 3.1% | 93.0% | 1,081,344 |
+| Engram table, frozen model | 89.1% | 100.0% | 303,104 |
+| Control: table with its rows shuffled | 0.0% | 0.0% | 303,104 |
+
+The table itself takes another 64 MB of CPU memory. It recalls stored facts; it does not work out new ones.
+
+### Overview
+
 ![The main benchmarks: the model alone, BitWalk and the strongest simple control](results/figures/fig5_all_results.png)
 
-**Overall.** Search with a rule checker makes a small model far better at puzzles. The soft token carries the plan to
-the model, but nothing here shows it beats writing the plan as text. Hidden `int64` thoughts can carry a chain of simple steps when
-training forces the model to use them. That is shown on two made-up tasks (following a chain, and deduction). On a third, tracking sums, it failed.
-Story arcs scored with a self-written rubric do not beat plain fine-tuning.
+The chart does not yet include the 1.5B model and the thinking core.
 
-### Reproduce
+**Overall.** Search with a rule checker makes a small model far better at puzzles. The soft token carries the plan to the model, but
+nothing here shows it beats writing the plan as text. Hidden `int64` thoughts can carry a chain of simple steps when training forces the
+model to use them. That is shown on two made-up tasks, following a chain and deduction, and partly on a third, adding up numbers with a
+separate thinking core. Hidden thoughts failed on long mazes. Story arcs scored with a self-written rubric do not beat plain fine-tuning.
+Packets between two agents, a lookup table and a small agent memory work on made-up tests.
+
+### Speed of the thinking core
+
+`BitWalkThinkingCore.think(..., use_cuda_graph=True)` records all steps once and replays them as one launch, forward and backward.
+`bitwalk/triton_kernels.py` packs logits into an int64, and turns an int64 into its rotary vector, in one GPU kernel each. The core
+uses these kernels whenever CUDA and Triton are there; results and gradients match PyTorch to 1e-5.
+
+| ms per core step (reserved MB), 64 steps, 1 problem | Thinking | Training |
+|---|---:|---:|
+| PyTorch eager | 2.22 (56) | 5.07 (112) |
+| Triton kernels | 2.00 (56) | 4.84 (112) |
+| CUDA Graph | 0.45 (98) | 1.20 (638) |
+| Both | 0.40 (96) | 1.14 (638) |
+
+Nearly all of the gain is the recording: before it, Python spent more time launching operations than the GPU spent on them. The kernels
+alone are 3 to 11 times faster than the operations they replace, but those are a small part of a step. The price is memory: a recorded
+training graph keeps 3 to 6 times as much. Each number of steps and prompt shape needs its own recording. The training loop of
+`bench_thinking_core.py` does not use it yet. All sizes: [results/kernel_speedup.md](results/kernel_speedup.md).
+
+## Reproduce
+
+Each script writes its table and raw numbers to `results/`. Most take `--out` for another name and `--help` for all options.
 
 The data is not included. PPNL, Boxoban with its A* solutions, WritingPrompts, KernelBench and KernelBook go in `data/`;
 MATH is read from the Hugging Face cache. Each script's header names its source.
@@ -331,14 +662,29 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_kv_graph.py    # ~72 min
 .venv/bin/python scripts/bench_variable_halt.py    # ~50 min
 .venv/bin/python scripts/bench_open_ended_rubric.py --judge path/to/a/local/chat/model
+.venv/bin/python scripts/bench_harness_coding.py    # ~50 min, runs the agent in a bubblewrap sandbox
+.venv/bin/python scripts/bench_25d_stacked.py    # ~2.3 h
+.venv/bin/python scripts/bench_25d_stacked.py --small --out results/stacked_25d_small    # ~1.5 h
+.venv/bin/python scripts/bench_swarm_and_engram_llm.py    # ~1 h
+.venv/bin/python scripts/bench_coconut_showdown.py    # many hours; continues after a stop
+.venv/bin/python scripts/bench_emergent_language.py  # not run in full yet; needs data/kernelbook, or --tasks chain sums
+.venv/bin/python scripts/bench_thinking_core.py      # ~11 h; only the one-path arm on chain and sums has run so far
+.venv/bin/python scripts/bench_kernel_speedup.py    # ~3 min, needs CUDA and Triton
 .venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results
 ```
 
-## Not shown yet
+## Limits
 
-The swarm and engram modules have unit tests on small inputs only; nothing here measures them inside a real LLM. All
-results are on a 0.5B model and, except the forced hidden thoughts (two seeds), one seed. The kernel judge runs generated code in the same process as its checks, so code
-written to cheat could fake a pass; no such case was looked for.
+- **Small models.** Nearly everything uses a 0.5B model; one benchmark uses a 1.5B model.
+- **One seed.** Only the staged hidden thoughts on the chain task have two. Small differences may be chance.
+- **Made-up tasks.** Mazes, chains, sums, deduction, messages and repositories are generated. Most have cheap exact solvers.
+- **Text is a strong rival.** A plan written as text was about as good as the soft token or better, and written steps as good as hidden
+  thoughts or better.
+- **Design choices followed failures.** Several arms were redesigned after a failed run on the same task, as their sections say.
+- **Unfinished.** GSM8K on the 1.5B model is running. `bench_emergent_language.py` and most arms of `bench_thinking_core.py` have not run in full.
+
+The kernel judge runs generated code in the same process as its checks, so code
+written to cheat could fake a pass; no such case was looked for. The server was tested with a client that sends OpenCode's format, not with OpenCode itself.
 
 The paper with the theory, diagrams and all results is [paper/main.pdf](paper/main.pdf) (source: `paper/main.tex`).
 

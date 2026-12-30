@@ -1,0 +1,334 @@
+{
+  "args": {
+    "model_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+    "n_eval": 128,
+    "swarm_steps": 8000,
+    "engram_steps": 4000,
+    "batch": 16,
+    "layer": 2,
+    "seed": 0,
+    "allow_download": false,
+    "out": "results/swarm_engram_llm"
+  },
+  "results": {
+    "engram": {
+      "LLM alone": {
+        "new": 0.0,
+        "old": 0.0,
+        "gpu": 0,
+        "cpu_mb": 0.0
+      },
+      "LoRA fine-tuning": {
+        "new": 0.0390625,
+        "old": 0.3828125,
+        "gpu": 1081344,
+        "cpu_mb": 0.0
+      },
+      "LoRA fine-tuning, 10 x the learning rate": {
+        "new": 0.03125,
+        "old": 0.9296875,
+        "gpu": 1081344,
+        "cpu_mb": 0.0
+      },
+      "Engram table, frozen LLM": {
+        "new": 0.890625,
+        "old": 1.0,
+        "gpu": 303104,
+        "cpu_mb": 63.96875
+      },
+      "Control: engram with its rows shuffled": {
+        "new": 0.0,
+        "old": 0.0,
+        "gpu": 303104,
+        "cpu_mb": 63.96875
+      }
+    },
+    "swarm": {
+      "swarm": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "swapped": [
+        0.01171875,
+        1.0,
+        0.0546875
+      ],
+      "alone": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "train_log": {
+    "LoRA fine-tuning": [
+      {
+        "step": 400,
+        "loss": 1.4429,
+        "seconds": 57
+      },
+      {
+        "step": 800,
+        "loss": 0.7862,
+        "seconds": 114
+      },
+      {
+        "step": 1200,
+        "loss": 0.7779,
+        "seconds": 171
+      },
+      {
+        "step": 1600,
+        "loss": 0.7283,
+        "seconds": 228
+      },
+      {
+        "step": 2000,
+        "loss": 0.6144,
+        "seconds": 285
+      },
+      {
+        "step": 2400,
+        "loss": 0.484,
+        "seconds": 343
+      },
+      {
+        "step": 2800,
+        "loss": 0.3765,
+        "seconds": 400
+      },
+      {
+        "step": 3200,
+        "loss": 0.3041,
+        "seconds": 457
+      },
+      {
+        "step": 3600,
+        "loss": 0.2644,
+        "seconds": 514
+      },
+      {
+        "step": 4000,
+        "loss": 0.2517,
+        "seconds": 571
+      }
+    ],
+    "LoRA fine-tuning, 10 x the learning rate": [
+      {
+        "step": 400,
+        "loss": 1.1046,
+        "seconds": 57
+      },
+      {
+        "step": 800,
+        "loss": 0.7981,
+        "seconds": 114
+      },
+      {
+        "step": 1200,
+        "loss": 0.7927,
+        "seconds": 171
+      },
+      {
+        "step": 1600,
+        "loss": 0.7659,
+        "seconds": 228
+      },
+      {
+        "step": 2000,
+        "loss": 0.732,
+        "seconds": 285
+      },
+      {
+        "step": 2400,
+        "loss": 0.6485,
+        "seconds": 342
+      },
+      {
+        "step": 2800,
+        "loss": 0.4563,
+        "seconds": 399
+      },
+      {
+        "step": 3200,
+        "loss": 0.2437,
+        "seconds": 457
+      },
+      {
+        "step": 3600,
+        "loss": 0.1204,
+        "seconds": 514
+      },
+      {
+        "step": 4000,
+        "loss": 0.08,
+        "seconds": 571
+      }
+    ],
+    "engram": [
+      {
+        "step": 400,
+        "loss": 0.9201,
+        "seconds": 54
+      },
+      {
+        "step": 800,
+        "loss": 0.2042,
+        "seconds": 109
+      },
+      {
+        "step": 1200,
+        "loss": 0.0342,
+        "seconds": 163
+      },
+      {
+        "step": 1600,
+        "loss": 0.009,
+        "seconds": 218
+      },
+      {
+        "step": 2000,
+        "loss": 0.0035,
+        "seconds": 272
+      },
+      {
+        "step": 2400,
+        "loss": 0.0014,
+        "seconds": 326
+      },
+      {
+        "step": 2800,
+        "loss": 0.0003,
+        "seconds": 381
+      },
+      {
+        "step": 3200,
+        "loss": 0.0001,
+        "seconds": 435
+      },
+      {
+        "step": 3600,
+        "loss": 0.0001,
+        "seconds": 489
+      },
+      {
+        "step": 4000,
+        "loss": 0.0001,
+        "seconds": 544
+      }
+    ],
+    "swarm": [
+      {
+        "step": 800,
+        "loss": 2.1652,
+        "seconds": 115
+      },
+      {
+        "step": 1600,
+        "loss": 0.1769,
+        "seconds": 251
+      },
+      {
+        "step": 2400,
+        "loss": 0.0029,
+        "seconds": 402
+      },
+      {
+        "step": 3200,
+        "loss": 0.0,
+        "seconds": 552
+      },
+      {
+        "step": 4000,
+        "loss": 0.0,
+        "seconds": 703
+      },
+      {
+        "step": 4800,
+        "loss": 0.0,
+        "seconds": 854
+      },
+      {
+        "step": 5600,
+        "loss": 0.0,
+        "seconds": 1005
+      },
+      {
+        "step": 6400,
+        "loss": 0.0,
+        "seconds": 1155
+      },
+      {
+        "step": 7200,
+        "loss": 0.0,
+        "seconds": 1306
+      },
+      {
+        "step": 8000,
+        "loss": 0.0,
+        "seconds": 1457,
+        "stages": [
+          1087,
+          1116
+        ]
+      }
+    ],
+    "alone": [
+      {
+        "step": 200,
+        "loss": 0.0324,
+        "seconds": 40
+      },
+      {
+        "step": 400,
+        "loss": 0.0006,
+        "seconds": 87
+      },
+      {
+        "step": 600,
+        "loss": 0.0,
+        "seconds": 134
+      },
+      {
+        "step": 800,
+        "loss": 0.0,
+        "seconds": 181
+      },
+      {
+        "step": 1000,
+        "loss": 0.001,
+        "seconds": 228
+      },
+      {
+        "step": 1200,
+        "loss": 0.0002,
+        "seconds": 274
+      },
+      {
+        "step": 1400,
+        "loss": 0.0,
+        "seconds": 321
+      },
+      {
+        "step": 1600,
+        "loss": 0.0006,
+        "seconds": 368
+      },
+      {
+        "step": 1800,
+        "loss": 0.0,
+        "seconds": 415
+      },
+      {
+        "step": 2000,
+        "loss": 0.0,
+        "seconds": 462,
+        "stages": [
+          35,
+          60
+        ]
+      }
+    ]
+  }
+}

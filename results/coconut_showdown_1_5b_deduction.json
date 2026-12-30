@@ -1,0 +1,399 @@
+{
+  "args": {
+    "model_id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+    "n_eval": 128,
+    "steps": 6000,
+    "gsm_steps": 3000,
+    "batch": 16,
+    "native_tokens": 1024,
+    "seed": 0,
+    "allow_download": false,
+    "out": "results/coconut_showdown_1_5b"
+  },
+  "results": {
+    "deduction | Untrained model, its own long reasoning": {
+      "right": {
+        "2-4": 0.033854166666666664,
+        "5-6": 0.03515625,
+        "2": 0.0234375,
+        "3": 0.0390625,
+        "4": 0.0390625,
+        "5": 0.0234375,
+        "6": 0.046875
+      },
+      "tokens": 1016.603125,
+      "ms": 359.27705878594907
+    },
+    "deduction | Base, direct answer": {
+      "right": {
+        "2-4": 0.4817708333333333,
+        "5-6": 0.50390625,
+        "2": 0.453125,
+        "3": 0.515625,
+        "4": 0.4765625,
+        "5": 0.4921875,
+        "6": 0.515625
+      },
+      "tokens": 1.0,
+      "ms": 38.73006600042572
+    },
+    "deduction | Base + text chain of thought": {
+      "right": {
+        "2-4": 1.0,
+        "5-6": 1.0,
+        "2": 1.0,
+        "3": 1.0,
+        "4": 1.0,
+        "5": 1.0,
+        "6": 1.0
+      },
+      "tokens": 8.0,
+      "ms": 102.83521399833262
+    },
+    "deduction | Vanilla Coconut": {
+      "right": {
+        "2-4": 1.0,
+        "5-6": 0.5,
+        "2": 1.0,
+        "3": 1.0,
+        "4": 1.0,
+        "5": 0.5703125,
+        "6": 0.4296875
+      },
+      "tokens": 1.0015625,
+      "ms": 101.73189300985541,
+      "swapped": {
+        "2-4": 0.049479166666666664,
+        "5-6": 0.078125,
+        "2": 0.0546875,
+        "3": 0.03125,
+        "4": 0.0625,
+        "5": 0.0703125,
+        "6": 0.0859375
+      }
+    },
+    "deduction | BitWalk-Coconut (int64 thoughts)": {
+      "right": {
+        "2-4": 0.2578125,
+        "5-6": 0.1015625,
+        "2": 0.1796875,
+        "3": 0.28125,
+        "4": 0.3125,
+        "5": 0.140625,
+        "6": 0.0625
+      },
+      "tokens": 1.7625,
+      "ms": 108.54370400193147,
+      "swapped": {
+        "2-4": 0.08333333333333333,
+        "5-6": 0.08203125,
+        "2": 0.0859375,
+        "3": 0.078125,
+        "4": 0.0859375,
+        "5": 0.109375,
+        "6": 0.0546875
+      }
+    },
+    "deduction | BitWalk-Coconut, learned bits": {
+      "right": {
+        "2-4": 1.0,
+        "5-6": 0.76953125,
+        "2": 1.0,
+        "3": 1.0,
+        "4": 1.0,
+        "5": 0.96875,
+        "6": 0.5703125
+      },
+      "tokens": 1.0078125,
+      "ms": 124.07998699927703,
+      "swapped": {
+        "2-4": 0.059895833333333336,
+        "5-6": 0.0703125,
+        "2": 0.046875,
+        "3": 0.0625,
+        "4": 0.0703125,
+        "5": 0.09375,
+        "6": 0.046875
+      }
+    }
+  },
+  "train_log": {
+    "deduction | Base, direct answer": [
+      {
+        "step": 600,
+        "loss": 4.248,
+        "seconds": 157
+      },
+      {
+        "step": 1200,
+        "loss": 0.7019,
+        "seconds": 313
+      },
+      {
+        "step": 1800,
+        "loss": 0.6989,
+        "seconds": 469
+      },
+      {
+        "step": 2400,
+        "loss": 0.6987,
+        "seconds": 625
+      },
+      {
+        "step": 3000,
+        "loss": 0.6997,
+        "seconds": 781
+      },
+      {
+        "step": 3600,
+        "loss": 0.698,
+        "seconds": 937
+      },
+      {
+        "step": 4200,
+        "loss": 0.6976,
+        "seconds": 1094
+      },
+      {
+        "step": 4800,
+        "loss": 0.6966,
+        "seconds": 1255
+      },
+      {
+        "step": 5400,
+        "loss": 0.6965,
+        "seconds": 1416
+      },
+      {
+        "step": 6000,
+        "loss": 0.6958,
+        "seconds": 1573,
+        "stages": []
+      }
+    ],
+    "deduction | Base + text chain of thought": [
+      {
+        "step": 600,
+        "loss": 4.9789,
+        "seconds": 161
+      },
+      {
+        "step": 1200,
+        "loss": 0.0073,
+        "seconds": 321
+      },
+      {
+        "step": 1800,
+        "loss": 0.0053,
+        "seconds": 482
+      },
+      {
+        "step": 2400,
+        "loss": 0.0011,
+        "seconds": 642
+      },
+      {
+        "step": 3000,
+        "loss": 0.0006,
+        "seconds": 803
+      },
+      {
+        "step": 3600,
+        "loss": 0.0011,
+        "seconds": 963
+      },
+      {
+        "step": 4200,
+        "loss": 0.0017,
+        "seconds": 1124
+      },
+      {
+        "step": 4800,
+        "loss": 0.0,
+        "seconds": 1290
+      },
+      {
+        "step": 5400,
+        "loss": 0.0001,
+        "seconds": 1456
+      },
+      {
+        "step": 6000,
+        "loss": 0.0,
+        "seconds": 1624,
+        "stages": []
+      }
+    ],
+    "deduction | Vanilla Coconut": [
+      {
+        "step": 1200,
+        "loss": 7.2145,
+        "seconds": 711
+      },
+      {
+        "step": 2400,
+        "loss": 0.1292,
+        "seconds": 1551
+      },
+      {
+        "step": 3600,
+        "loss": 0.0648,
+        "seconds": 2895
+      },
+      {
+        "step": 4800,
+        "loss": 0.0266,
+        "seconds": 4514
+      },
+      {
+        "step": 6000,
+        "loss": 0.0129,
+        "seconds": 6100
+      },
+      {
+        "step": 7200,
+        "loss": 0.0085,
+        "seconds": 7605
+      },
+      {
+        "step": 8400,
+        "loss": 0.0097,
+        "seconds": 8427
+      },
+      {
+        "step": 9600,
+        "loss": 0.0051,
+        "seconds": 9146
+      },
+      {
+        "step": 10800,
+        "loss": 0.0059,
+        "seconds": 9894
+      },
+      {
+        "step": 12000,
+        "loss": 0.0045,
+        "seconds": 10662,
+        "stages": [
+          432,
+          898,
+          1110,
+          1330
+        ]
+      }
+    ],
+    "deduction | BitWalk-Coconut (int64 thoughts)": [
+      {
+        "step": 1200,
+        "loss": 7.5983,
+        "seconds": 431
+      },
+      {
+        "step": 2400,
+        "loss": 1.164,
+        "seconds": 895
+      },
+      {
+        "step": 3600,
+        "loss": 1.112,
+        "seconds": 1377
+      },
+      {
+        "step": 4800,
+        "loss": 1.1177,
+        "seconds": 1944
+      },
+      {
+        "step": 6000,
+        "loss": 1.0968,
+        "seconds": 2585
+      },
+      {
+        "step": 7200,
+        "loss": 1.0737,
+        "seconds": 3194
+      },
+      {
+        "step": 8400,
+        "loss": 1.0702,
+        "seconds": 3756
+      },
+      {
+        "step": 9600,
+        "loss": 1.0683,
+        "seconds": 4475
+      },
+      {
+        "step": 10800,
+        "loss": 1.0644,
+        "seconds": 5126
+      },
+      {
+        "step": 12000,
+        "loss": 1.0672,
+        "seconds": 5722,
+        "stages": [
+          430
+        ]
+      }
+    ],
+    "deduction | BitWalk-Coconut, learned bits": [
+      {
+        "step": 1200,
+        "loss": 4.0083,
+        "seconds": 688
+      },
+      {
+        "step": 2400,
+        "loss": 0.7454,
+        "seconds": 1661
+      },
+      {
+        "step": 3600,
+        "loss": 0.2664,
+        "seconds": 2625
+      },
+      {
+        "step": 4800,
+        "loss": 0.1367,
+        "seconds": 4038
+      },
+      {
+        "step": 6000,
+        "loss": 0.0852,
+        "seconds": 5038
+      },
+      {
+        "step": 7200,
+        "loss": 0.052,
+        "seconds": 6006
+      },
+      {
+        "step": 8400,
+        "loss": 0.0305,
+        "seconds": 6982
+      },
+      {
+        "step": 9600,
+        "loss": 0.023,
+        "seconds": 8019
+      },
+      {
+        "step": 10800,
+        "loss": 0.0254,
+        "seconds": 9107
+      },
+      {
+        "step": 12000,
+        "loss": 0.0168,
+        "seconds": 10118,
+        "stages": [
+          188,
+          1027,
+          1645,
+          2305
+        ]
+      }
+    ]
+  }
+}

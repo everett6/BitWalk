@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -92,6 +94,13 @@ def answer_loss(model, ids: Tensor, labels: Tensor, mask: Tensor) -> Tensor:
     return F.cross_entropy(logits[keep].float(), labels[keep])
 
 
+def warm_cosine(step: int, warmup: float, steps: int) -> float:
+    """Share of the full learning rate."""
+    if step < warmup:
+        return (step + 1) / (warmup + 1)
+    return 0.5 + 0.5 * math.cos(math.pi * min(1.0, (step - warmup) / max(1.0, steps - warmup)))
+
+
 def fit(
     name: str,
     loss_fn: Callable[[int], Tensor],
@@ -100,12 +109,21 @@ def fit(
     accumulate: int = 1,
     after: Callable[[int], None] | None = None,
 ) -> list[dict]:
-    """AdamW + one-cycle training. ``loss_fn(i)`` returns the loss of micro-batch ``i``."""
+    """AdamW + one-cycle training. ``loss_fn(i)`` returns the loss of micro-batch ``i``.
+
+    If any group has a "warmup", each group rises in a straight line over its own number of steps (5% by default), then
+    falls along a cosine.
+    """
+    own = [g.get("warmup", 0.05 * steps) for g in groups] if any("warmup" in g for g in groups) else None
+    groups = [{k: v for k, v in g.items() if k != "warmup"} for g in groups]
     optimizer = torch.optim.AdamW(groups, weight_decay=0.0)
     # A warm-up of exactly one step makes PyTorch divide by zero, which 5% of 20 steps would be.
-    schedule = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, [g["lr"] for g in groups], total_steps=steps, pct_start=0.050001
-    )
+    if own is None:
+        schedule = torch.optim.lr_scheduler.OneCycleLR(
+            optimizer, [g["lr"] for g in groups], total_steps=steps, pct_start=0.050001
+        )
+    else:
+        schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, [partial(warm_cosine, warmup=w, steps=steps) for w in own])
     params = [p for g in groups for p in g["params"]]
     log, begin, recent = [], time.time(), []
     for step in range(1, steps + 1):

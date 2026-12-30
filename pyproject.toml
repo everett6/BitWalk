@@ -4,6 +4,7 @@ version = "0.1.0"
 license = { text = "Proprietary - All Rights Reserved" }
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 pythonpath = ["."]
 filterwarnings = ["ignore:The pynvml package:FutureWarning"]
 
