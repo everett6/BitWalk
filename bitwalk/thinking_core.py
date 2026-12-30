@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from collections.abc import Callable
 from typing import NamedTuple
 
@@ -10,8 +11,9 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from .bridge import BitWalkSoftTokenBridge
-from .fsq_language import LearnedBitWalkFSQ, unique_thoughts
+from .fsq_language import LearnedBitWalkFSQ, RunningNorm, unique_thoughts
 from .latent_tree import LatentValueHead
+from .triton_kernels import fused_int64_rope_embed
 
 
 def rotate(x: Tensor) -> Tensor:
@@ -82,13 +84,15 @@ class EncodeBridge(nn.Module):
 
     def __init__(self, d_llm: int, d: int, registers: int, heads: int, memory: bool = True, words: Tensor | None = None):
         super().__init__()
-        self.start = nn.Sequential(nn.LayerNorm(d_llm), nn.Linear(d_llm, registers * d), nn.Unflatten(-1, (1, registers, d)))
+        # Every number of the LLM's states is centred and scaled over all problems: a large part of them is the same everywhere.
+        # The last word has statistics of its own.
+        self.start = nn.Sequential(RunningNorm(d_llm), nn.Linear(d_llm, registers * d), nn.Unflatten(-1, (1, registers, d)))
+        self.norm = RunningNorm(d_llm) if memory else None
         # The states of the last layer mostly predict the next token, so the words themselves are read too.
         # Each also sees the four before it, or a fact cannot be found by its key: in " m = K +3;" both m and 3 stand two
         # words from K, and with one word of context the core stayed at guessing level on such lines.
         clear = lambda: nn.LayerNorm(d_llm) if words is None else Contrast(words)  # noqa: E731
-        norms = nn.LayerNorm(d_llm), clear(), clear()
-        self.facts = nn.ModuleList([nn.Sequential(norm, nn.Linear(d_llm, d)) for norm in norms]) if memory else None
+        self.facts = nn.ModuleList([nn.Sequential(norm, nn.Linear(d_llm, d)) for norm in (nn.Identity(), clear(), clear())]) if memory else None
         self.near = nn.Conv1d(d, d, 4) if memory else None
         self.mix = Block(d, heads, cross=False) if memory else None
         self.look = nn.ModuleList([nn.LayerNorm(d), Attention(d, heads)]) if memory else None
@@ -104,7 +108,7 @@ class EncodeBridge(nn.Module):
             return start, None
         words = words.float()
         before = self.near(F.pad((self.facts[2](words) * mask[..., None]).mT, (4, 0))[..., :-1]).mT
-        facts = self.facts[0](hidden.float()) + self.facts[1](words) + before
+        facts = self.facts[0](self.norm(hidden, mask)) + self.facts[1](words) + before
         order = torch.ones(facts.shape[1], facts.shape[1], dtype=torch.bool, device=facts.device)
         facts = self.mix(facts[:, None], mask=(mask[:, None].bool() & order.tril()) | order.tril().triu())[:, 0]
         return start + self.look[1](self.look[0](start[:, 0]), facts, mask)[:, None], facts
@@ -167,7 +171,7 @@ class BitWalkThinkingCore(nn.Module):
             self.speaker = nn.Sequential(nn.Linear(words.shape[1], 64), nn.Flatten(-2), nn.Linear(64 * tokens, 512), nn.GELU(),
                                          nn.Linear(512, registers * d), nn.Unflatten(-1, (1, registers, d)))  # fmt: skip
         self.value = LatentValueHead(registers * d_code)
-        self.graphs: dict = {}
+        self.graphs, self.pool = {}, None
         self.to(embedding.device)
 
     def snapped(self, hidden: Tensor) -> State:
@@ -217,63 +221,97 @@ class BitWalkThinkingCore(nn.Module):
         return self.snapped(self.speaker(known))
 
     def replay(self, v: Tensor, memory: Tensor | None, mask: Tensor | None, steps: int) -> list[State]:
-        used = ("read.", "register", "branch", "layers.", "fsq.encoder.", "free.")
-        weights = {f"core.{n}": p for n, p in self.named_parameters() if n.startswith(used)}
         inputs = (v,) if memory is None else (v, memory) if mask is None else (v, memory, mask)
+        # Copied, because the next replay writes into the same place.
+        return [State(*parts) for parts in zip(*(x.clone().unbind(0) for x in self.recorded(Rollout(self, steps), inputs, steps)))]
+
+    def forget(self) -> None:
+        """Frees all recordings. Their pool goes with them and must not be used again."""
+        self.graphs, self.pool = {}, None
+        gc.collect()  # recordings refer to themselves
+
+    def recorded(self, run: nn.Module, inputs: tuple[Tensor, ...], steps: int) -> tuple[Tensor, ...]:
+        """``run(*inputs)`` from a recording, made on the first call with these shapes."""
+        used = ("read.", "register", "branch", "layers.", "fsq.encoder.", "free.")
+        used += ("fsq.rosetta.", "speaker.") if isinstance(run, Lesson) else ()
+        weights = {f"core.{n}": p for n, p in self.named_parameters() if n.startswith(used)}
         enabled, dtype = torch.is_autocast_enabled("cuda"), torch.get_autocast_dtype("cuda")
-        key = (steps, self.training, torch.is_grad_enabled(), enabled, dtype,
+        key = (type(run), steps, self.training, torch.is_grad_enabled(), enabled, dtype,
                *((x.shape, x.dtype, x.requires_grad) for x in inputs), *(p.requires_grad for p in weights.values()))  # fmt: skip
         if key not in self.graphs:
-            # shortcut: one graph, with its own memory, per shape and number of steps; pad prompts if there are many shapes.
+            # shortcut: one recording per shape and number of steps; pad prompts if there are many shapes. All share one pool of
+            # memory, which is safe because each is used up, backward included, before the next one starts.
+            self.pool = self.pool or torch.cuda.graph_pool_handle()
             samples = tuple(x.detach().clone().requires_grad_(x.requires_grad) for x in inputs)
             # Recorded with stand-ins that share the weights' memory. The weights themselves already belong to the pass that made
             # ``v``, on the ordinary stream, and a recording that touches that stream fails.
             stand_ins = tuple(p.detach().requires_grad_(p.requires_grad) for p in weights.values())
-            rollout, n = Rollout(self, steps), len(inputs)
+            n = len(inputs)
 
             def flat(*x: Tensor) -> tuple[Tensor, ...]:
                 # The view gathers the gradients of all steps inside the recording. Without it each step's full set of weight
                 # gradients stays reserved, because the weights themselves belong to another stream.
-                return torch.func.functional_call(rollout, {k: w.view_as(w) for k, w in zip(weights, x[n:])}, x[:n])
+                return torch.func.functional_call(run, {k: w.view_as(w) for k, w in zip(weights, x[n:])}, x[:n])
 
             with torch.autocast("cuda", dtype, enabled, cache_enabled=False):
-                self.graphs[key] = torch.cuda.make_graphed_callables(flat, samples + stand_ins, allow_unused_input=True)
-        # Copied, because the next replay writes into the same place.
-        return [State(*parts) for parts in zip(*(x.clone().unbind(0) for x in self.graphs[key](*inputs, *weights.values())))]
+                self.graphs[key] = torch.cuda.make_graphed_callables(flat, samples + stand_ins, allow_unused_input=True, pool=self.pool)
+        return self.graphs[key](*inputs, *weights.values())
 
-    def guided(self, start: State, memory: Tensor | None, mask: Tensor | None, target: Tensor, teacher: float | None = None) -> tuple[State, Tensor, Tensor]:
+    def guided(self, start: State, memory: Tensor | None, mask: Tensor | None, target: Tensor, teacher: float | Tensor | None = None,
+               corrupt: float = 0.0, match: float = 0.1, rosetta: float = 1.0, use_cuda_graph: bool = False) -> tuple[State, Tensor, Tensor]:  # fmt: skip
         """Training: thinks along the written steps ``target`` (n, K, tokens; rows of ``words``).
 
-        Returns the last state, the Rosetta loss and all bits. Branch 0 must always say the right step. Of the other
+        Returns the last state, the loss of the steps and all bits. Branch 0 must always say the right step. Of the other
         branches only the closest one learns, so they specialise; the path goes on from the best branch.
 
         ``teacher`` adds the speaker: every step must also match its code of the right step, bit by bit, and with this
-        probability a problem goes on from that code instead of its own (scheduled sampling).
+        probability a problem goes on from that code instead of its own (scheduled sampling). ``match`` and ``rosetta`` weigh
+        matching that code against reading the step back in words.
+
+        With probability ``corrupt`` a step starts from registers with one or two wrong bits, but must still say the right step,
+        so the core learns to pull a slightly wrong thought back.
         """
+        if use_cuda_graph and start.v.is_cuda and memory is not None and mask is not None and teacher is not None:
+            inputs = (start.v, start.codes, memory, mask, target, torch.as_tensor(teacher, dtype=torch.float32, device=target.device))
+            loss, bits, *last = self.recorded(Lesson(self, corrupt, match, rosetta), inputs, target.shape[1])
+            return State(*(x.clone() for x in last)), loss.clone(), bits.clone()
         memory = self.known(memory)
         state, losses, bits, row = start, [], [], torch.arange(len(target), device=target.device)
         for words in target.unbind(1):
-            after = self.step(state.v, memory, mask, self.branches)
+            after = self.step(self.jolted(state, corrupt) if corrupt else state.v, memory, mask, self.branches)
             logits = self.fsq.read_back(after.bits.flatten(-2))
             goal = words[:, None].expand(-1, self.branches, -1)
             each = F.cross_entropy(logits.flatten(0, 2), goal.flatten(), ignore_index=-100, reduction="none").view(goal.shape)
-            each = each.sum(-1) / (goal != -100).sum(-1).clamp(min=1)
+            each = rosetta * each.sum(-1) / (goal != -100).sum(-1).clamp(min=1)
             if teacher is not None:
                 right = self.spoken(words)
-                losses.append(F.cross_entropy(self.fsq.read_back(right.bits.flatten(-2)).flatten(0, 2), words.flatten(), ignore_index=-100))
-                each = each + 0.1 * self.apart(after, right).mean(-1)  # with full weight it slowed the first steps down
+                losses.append(rosetta * F.cross_entropy(self.fsq.read_back(right.bits.flatten(-2)).flatten(0, 2), words.flatten(), ignore_index=-100))
+                each = each + match * self.apart(after, right).mean(-1)
                 bits.append(right.bits.flatten(0, 1))
             loss = each[:, 0].mean()
             if self.branches > 1:  # a little for all, or a branch that never wins would never learn
                 loss = loss + each[:, 1:].amin(-1).mean() + 0.05 * each[:, 1:].mean()
             best = each.detach().argmin(-1)
             state = last = State(*(x[row, best][:, None] for x in after))
-            if teacher:
+            if teacher is not None:
                 swap = torch.rand(len(target), 1, 1, 1, device=target.device) < teacher
-                state = state._replace(v=torch.where(swap, right.v, state.v))
+                state = state._replace(v=torch.where(swap, right.v, state.v), codes=torch.where(swap[..., 0], right.codes, state.codes))
             losses.append(loss)
             bits.append(after.bits.flatten(0, 1))
         return last, torch.stack(losses).sum() / target.shape[1], torch.cat(bits)
+
+    def jolted(self, state: State, chance: float) -> Tensor:
+        """``state.v`` with one or two of a problem's 64 * R bits flipped, in about ``chance`` of all problems. Gradients pass."""
+        n, paths, registers = state.codes.shape
+        roll = torch.rand(4, n, paths, 1, device=state.v.device)
+        first = (roll[0] * 64 * registers).long()
+        second = (first + 1 + (roll[1] * (64 * registers - 1)).long()) % (64 * registers)
+        at = torch.arange(registers, device=first.device)
+        flip = sum(((x // 64 == at) & on).long() << x % 64 for x, on in ((first, roll[2] < chance), (second, (roll[2] < chance) & (roll[3] < 0.5))))
+        # Free vectors have no bits; the same change between two random codes gives them a push of the same size.
+        codes = state.codes if self.snap else torch.randint(-(2**62), 2**62, state.codes.shape, device=first.device)
+        embed = lambda c: fused_int64_rope_embed(c, self.fsq.codec)  # noqa: E731
+        return state.v + (embed(codes ^ flip) - embed(codes)).detach()
 
     def apart(self, made: State, right: State) -> Tensor:
         """(n, P, R): how far thoughts are from the right ones, whose code is taken as given."""
@@ -320,3 +358,15 @@ class Rollout(nn.Module):
         for _ in range(self.steps):
             states.append(self.core.step(states[-1].v if states else v, memory, mask))
         return tuple(map(torch.stack, zip(*states)))
+
+
+class Lesson(nn.Module):
+    """``guided`` as one module, for the same reason."""
+
+    def __init__(self, core: BitWalkThinkingCore, corrupt: float, match: float, rosetta: float):
+        super().__init__()
+        self.core, self.how = core, (corrupt, match, rosetta)
+
+    def forward(self, v: Tensor, codes: Tensor, memory: Tensor, mask: Tensor, target: Tensor, teacher: Tensor) -> tuple[Tensor, ...]:
+        last, loss, bits = self.core.guided(State(v, codes, v, v), memory, mask, target, teacher, *self.how)
+        return loss, bits, *last

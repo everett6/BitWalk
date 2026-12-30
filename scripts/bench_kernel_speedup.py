@@ -101,7 +101,7 @@ def measure(args, k: int, batch: int, fused: bool, graph: bool) -> dict:
         row[name] = clock(run, args.repeats) / k
         # Reserved, not allocated: a recorded graph keeps its memory between runs.
         row[f"{name}_mb"] = torch.cuda.max_memory_reserved() / 2**20
-        core.graphs.clear()
+        core.forget()
         core = memory = None
     return row
 

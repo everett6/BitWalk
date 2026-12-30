@@ -20,7 +20,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from common import encode, load_lm, out_path, save  # noqa: E402
 from textplans import TextPlans, versus  # noqa: E402
 
-from bitwalk.steps import boxed, normalise, split_steps  # noqa: E402
+from bitwalk.steps import normalise, split_steps  # noqa: E402
+from bitwalk.verifiers import boxed  # noqa: E402
 
 SUBJECTS = "algebra counting_and_probability geometry intermediate_algebra number_theory prealgebra precalculus"
 HEAD = "<|im_start|>system\nPlease reason step by step, and put your final answer within \\boxed{}.<|im_end|>\n<|im_start|>user\n"

@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from .codec import RoPEBitWalkCodec
+from .triton_kernels import available, fused_play
 
 SIZE, CELLS = 10, 100
 DELTA = (-SIZE, SIZE, -1, 1)  # UP, DOWN, LEFT, RIGHT as 0..3; every level is walled in, so no step leaves the grid
@@ -51,9 +52,6 @@ def play(levels: Levels, symbols: Tensor) -> tuple[Tensor, Tensor, Tensor]:
     from the rules alone: solved walks first, shortest first, then the best position the walk passed through.
     """
     b, n, steps = symbols.shape
-    flat = lambda x: x[:, None].expand(b, n, *x.shape[1:]).reshape(b * n, *x.shape[1:])  # noqa: E731
-    walls, goals, boxes, pos = map(flat, (levels.walls, levels.goals, levels.boxes, levels.player))
-    boxes, delta = boxes.clone(), torch.tensor(DELTA, device=symbols.device)
     row = torch.arange(CELLS, device=symbols.device)
     gap = (row[:, None] // SIZE - row // SIZE).abs() + (row[:, None] % SIZE - row % SIZE).abs()
     # Distance from every cell to its nearest goal, and corners a box can never leave.
@@ -61,8 +59,13 @@ def play(levels: Levels, symbols: Tensor) -> tuple[Tensor, Tensor, Tensor]:
     w = levels.walls.view(b, SIZE, SIZE)
     up, down, left, right = (w.roll(s, d).view(b, CELLS) for s, d in ((1, 1), (-1, 1), (1, 2), (-1, 2)))
     cost = near + 50 * ((up | down) & (left | right) & ~levels.goals)
-    cost = flat(cost).float()
+    if available(symbols):
+        length, moved, best = fused_play(levels.walls, levels.goals, levels.boxes, levels.player, cost.float(), symbols)
+        return length, moved, torch.where(length < 999, 1000.0 - length, best)
 
+    flat = lambda x: x[:, None].expand(b, n, *x.shape[1:]).reshape(b * n, *x.shape[1:])  # noqa: E731
+    walls, goals, boxes, pos, cost = map(flat, (levels.walls, levels.goals, levels.boxes, levels.player, cost.float()))
+    boxes, delta = boxes.clone(), torch.tensor(DELTA, device=symbols.device)
     length = torch.full((b * n,), 999, device=symbols.device)
     best, moved = torch.full((b * n,), -1e4, device=symbols.device), []
     for t, move in enumerate(symbols.reshape(b * n, steps).unbind(1)):

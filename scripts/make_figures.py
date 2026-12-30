@@ -126,6 +126,46 @@ def read(name: str) -> dict:
     return json.loads((RESULTS / f"{name}.json").read_text())
 
 
+def newest() -> dict[str, dict]:
+    """The runs that may not have finished yet: "task | arm" -> result, for whatever is there."""
+    names = ("coconut_showdown_1_5b_deduction", "coconut_showdown_1_5b", "thinking_core_head2head_chain", "thinking_core_head2head_sums")
+    return {k: r for n in names if (RESULTS / f"{n}.json").exists() for k, r in read(n)["results"].items()}
+
+
+SHOWDOWN = {"BitWalk, learned bits": "BitWalk-Coconut, learned bits", "Coconut": "Vanilla Coconut",
+            "Written steps": "Base + text chain of thought", "Direct answer": "Base, direct answer"}  # fmt: skip
+
+
+def hero() -> None:
+    """The strongest results next to their strongest rivals, small enough for the top of the README."""
+    new, speed, panels = newest(), read("kernel_speedup")["rollouts"], []
+    for task, column, title in (("deduction", "5-6", "1.5B model: deduction in 5-6 steps,\ntrained on 2-4 (% correct)"), ("gsm8k", "test", "1.5B model: GSM8K school maths\n(% correct)")):
+        if f"{task} | {SHOWDOWN['BitWalk, learned bits']}" in new:
+            panels.append((title, [(k, 100 * new[f"{task} | {arm}"]["right"][column]) for k, arm in SHOWDOWN.items()], "{:.1f}%"))
+    rows = [(f"{task.title()}, {label}", 100 * new[f"{task} | {arm}"][kind]["64"]) for task in ("sums", "chain") if f"{task} | bitwalk_core_1path" in new
+            for label, arm, kind in (("int64", "bitwalk_core_1path", "right"), ("free vectors", "coconut_continuous_loop", "right"), ("swapped int64", "bitwalk_core_1path", "swapped"))]  # fmt: skip
+    if rows:
+        panels.append(("Thinking core: 64 steps without the LLM,\ntrained on 2-8 (% correct)", rows, "{:.1f}%"))
+    ways = {"Triton + CUDA Graph": "Triton + CUDA Graph", "Plain PyTorch": "PyTorch eager"}
+    panels.append(("One step of the core\n(ms, lower is better)", [(k, speed[f"1 | 64 | {way}"]["forward"]) for k, way in ways.items()], "{:.2f}"))
+    fig, axes = plt.subplots(1, len(panels), figsize=(3.7 * len(panels), 2.5))
+    for ax, (title, rows, form) in zip(axes, panels):
+        names, values = zip(*rows[::-1])
+        color = lambda n: MUTED if "swapped" in n else BLUE if "BitWalk" in n or "int64" in n or "Triton" in n else ORANGE  # noqa: E731
+        ax.barh(names, values, color=[color(n) for n in names], height=0.6)
+        for y, v in enumerate(values):
+            ax.annotate(form.format(v), (v, y), (4, 0), textcoords="offset points", va="center", fontsize=8.5)
+        ax.set_title(title, fontsize=9.5, loc="left")
+        ax.set(xlim=(0, 122 if "%" in form else 1.25 * max(values)), xticks=[])
+        ax.tick_params(axis="y", length=0, labelcolor=INK)
+        ax.spines["bottom"].set_visible(False)
+        ax.grid(visible=False)
+    fig.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c, label=t) for c, t in ((BLUE, "BitWalk"), (ORANGE, "Rival"), (MUTED, "Control: another problem's thoughts"))],
+               loc="lower center", ncol=3, frameon=False)  # fmt: skip
+    fig.tight_layout(rect=(0, 0.1, 1, 1), w_pad=2)
+    save(fig, "hero.png")
+
+
 def fig5() -> None:
     """Every benchmark on one page: the LLM alone, BitWalk, and the strongest simple control."""
     abl, grid, ppnl, box, long, new, hanoi, math, kern, tree, hop, must = (
@@ -150,11 +190,22 @@ def fig5() -> None:
         ("Hidden thoughts: deduction, 5-6 steps", ood("Text"), ood("BitWalk-Tree"), ood("Control"), "pause tokens"),
         ("Hidden thoughts: chain, 1-12 steps", mean(hop["Written thinking"]), mean(pick(must, "Hidden thoughts, one")), mean(pick(hop, "No thinking, written")), "no thinking"),
     ]  # fmt: skip
-    fig, ax = plt.subplots(figsize=(8, 5.6))
+    new = newest()
+    for label, task, column in (("1.5B model: deduction, 5-6 steps", "deduction", "5-6"), ("1.5B model: GSM8K", "gsm8k", "test")):
+        if f"{task} | {SHOWDOWN['BitWalk, learned bits']}" in new:
+            ours, rival, *alone = (new[f"{task} | {arm}"]["right"][column] for arm in SHOWDOWN.values())
+            rows.append((label, max(alone), ours, rival, "Coconut"))
+    for task in ("chain", "sums"):
+        if f"{task} | bitwalk_core_1path" in new:  # the LLM alone was not run on these
+            ours, rival = (new[f"{task} | {arm}"]["right"]["64"] for arm in ("bitwalk_core_1path", "coconut_continuous_loop"))
+            rows.append((f"Thinking core: {task}, 64 steps", None, ours, rival, "free vectors"))
+    fig, ax = plt.subplots(figsize=(8, 0.47 * len(rows)))
     for y, (_, alone, ours, control, kind) in enumerate(rows[::-1]):
-        ax.plot([100 * min(alone, ours, control), 100 * max(alone, ours, control)], [y, y], color="#dddddd", lw=1.5, zorder=1)
+        there = [100 * v for v in (alone, ours, control) if v is not None]
+        ax.plot([min(there), max(there)], [y, y], color="#dddddd", lw=1.5, zorder=1)
         for value, color, mark, size, shift in ((control, MUTED, "^", 9, 0.16), (alone, ORANGE, "s", 8, -0.16), (ours, BLUE, "o", 9, 0)):
-            ax.plot(100 * value, y + shift, mark, color=color, ms=size, mec="white", mew=1, clip_on=False, zorder=3)
+            if value is not None:
+                ax.plot(100 * value, y + shift, mark, color=color, ms=size, mec="white", mew=1, clip_on=False, zorder=3)
         ax.annotate(kind, (107, y), va="center", fontsize=8, color=MUTED, annotation_clip=False)
     ax.annotate("Control used:", (107, len(rows) - 0.3), fontsize=8, color=INK, annotation_clip=False)
     ax.set_yticks(range(len(rows)), [r[0] for r in rows[::-1]])
@@ -216,6 +267,7 @@ if __name__ == "__main__":
     if (RESULTS / "hybrid_sketch_extension_long.json").exists():
         fig4()
     if (RESULTS / "latent_reasoning_must_use.json").exists():
+        hero()
         fig5()
         fig6()
         fig7()

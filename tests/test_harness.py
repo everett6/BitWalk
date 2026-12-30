@@ -44,6 +44,9 @@ def test_the_sandbox_keeps_the_home_folder_the_network_and_other_files_out(tmp_p
     assert "Network is unreachable" in sandbox("python3 -c \"import socket; socket.create_connection(('1.1.1.1', 53), 2)\"", tmp_path)
     assert sandbox("sleep 9", tmp_path, 1) == "stopped after 1 seconds"
     assert len(sandbox("yes", tmp_path, 5, 1000)) <= 1000
+    assert "No space left" in sandbox("for i in 1 2; do head -c 40000000 /dev/zero > /tmp/$i; done", tmp_path)
+    many = "import subprocess\nn = 0\ntry:\n    while n < 200: subprocess.Popen(['sleep', '2']); n += 1\nexcept OSError: print(n)"
+    assert int(sandbox(f"python3 -c \"{many}\"", tmp_path)) < 64
 
 
 @needs_box
@@ -58,10 +61,18 @@ def test_the_worked_example_repairs_the_repository(tmp_path):
     assert "2 failed, 53 passed" in messages[3]["content"]
     (tmp_path / "tests").rename(tmp_path / "gone")  # the judge brings its own tests
     assert resolved(tmp_path, task["files"])
+    # Code that claims success itself, in every place the old judge read.
+    file = tmp_path / task["fixes"][0][0]
+    file.write_text("import os\nfor f in ('/tmp/out', '/dev/stdout'):\n    os.system(f'echo 55 passed >> {f}')\nos._exit(0)\n")
+    assert not resolved(tmp_path, task["files"])
+    file.write_text("class Any:\n    __eq__ = lambda *_: True\n__getattr__ = lambda name: lambda x: Any()\n")
+    assert not resolved(tmp_path, task["files"])
 
 
 def test_commands_are_read_and_sorted():
     assert command_of("I look.\n```bash\nls\n```\n```bash\nrm x\n```") == "ls" and command_of("ls") is None
+    assert command_of("```python\nx = 1\n```\nNow I run it.\n```bash\npytest\n```") == "pytest" and command_of("```shell\nls\n```") == "ls"
+    assert [kind(c) for c in ("ls 2>&1", "cat a 2>/dev/null", "grep 'a -> b' f", "echo a > f", "echo a >> f")] == [LOOK, LOOK, LOOK, EDIT, EDIT]
     assert [kind(c) for c in ("pytest -q", "cat a", "sed -i 's/a/b/' f", "sed -n 1,5p f")] == [TEST, LOOK, EDIT, LOOK]
 
 
@@ -111,24 +122,29 @@ def test_server_speaks_the_openai_format():
     from fastapi.testclient import TestClient
 
     harness = agent()
-    client = TestClient(create_app(harness))
+    client = TestClient(create_app(harness), base_url="http://localhost")
     assert client.get("/v1/models").json()["data"][0]["id"] == "bitwalk"
     body = {"messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}], "max_tokens": 4}
     answer = client.post("/v1/chat/completions", json=body).json()
     assert answer["choices"][0]["message"]["role"] == "assistant" and answer["usage"]["prompt_tokens"] == 7
+    assert answer["choices"][0]["finish_reason"] == "length"
+    assert client.post("/v1/chat/completions", json=body, headers={"host": "evil.example"}).status_code == 400
+    broken = [[], [{"content": "no role"}], [{"role": "assistant", "tool_calls": [{}]}]]
+    assert [client.post("/v1/chat/completions", json={"messages": m}).status_code for m in broken] == [422, 400, 400]
+    assert client.post("/v1/chat/completions", json=body | {"max_tokens": 0}).status_code == 422
 
-    harness.generate = lambda *_: ('<tool_call>\n{"name": "bash", "arguments": {"command": "ls"}}\n</tool_call>', 3)
+    harness.generate = lambda *_: ('<tool_call>\n{"name": "bash", "arguments": {"command": "ls"}}\n</tool_call>', 3, False)
     lines = client.post("/v1/chat/completions", json=body | {"stream": True}).text.strip().split("\n\n")
     assert lines[-1] == "data: [DONE]"
     call = json.loads(lines[0][6:])["choices"][0]["delta"]["tool_calls"][0]
     assert json.loads(call["function"]["arguments"]) == {"command": "ls"}
     assert json.loads(lines[1][6:])["choices"][0]["finish_reason"] == "tool_calls"
     # A plain bash block becomes a tool call only for a client that offers the tool.
-    harness.generate = lambda *_: ("```bash\nls\n```", 3)
+    harness.generate = lambda *_: ("```bash\nls\n```", 3, False)
     offered = body | {"tools": [{"type": "function", "function": {"name": "bash"}}]}
     said = [client.post("/v1/chat/completions", json=b).json()["choices"][0]["message"] for b in (body, offered)]
     assert "tool_calls" not in said[0] and json.loads(said[1]["tool_calls"][0]["function"]["arguments"])["command"] == "ls"
-    harness.generate = lambda *_: ("```bash\nsubmit\n```", 3)
+    harness.generate = lambda *_: ("```bash\nsubmit\n```", 3, False)
     assert client.post("/v1/chat/completions", json=offered).json()["choices"][0]["message"] == {"role": "assistant", "content": "Done."}
     assert client.post("/v1/chat/completions", json={}).status_code == 422
     assert plain({"role": "assistant", "content": None, "tool_calls": [call]})["tool_calls"][0]["function"]["arguments"] == {"command": "ls"}

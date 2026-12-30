@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 import bench_latent_tree_search as bench  # noqa: E402
 from bench_latent_tree_search import LETTERS, OOD_HOPS, TASKS, TICKS, TRAIN_HOPS  # noqa: E402
-from common import Stages, fit, load_lm, out_path, save  # noqa: E402
+from common import Stages, fit, load_lm, out_path, replace, save  # noqa: E402
 
 from bitwalk import BitWalkTreeReasoner  # noqa: E402
 from bitwalk.latent_tree import Thoughts  # noqa: E402
@@ -98,7 +98,7 @@ def main() -> None:
         log = fit("stage 1", loss, [{"params": lora, "lr": 2e-4 * args.rate}, {"params": rest, "lr": 1e-3 * args.rate}], args.steps)
         log[-1]["stages"] = {task: s.reached for task, s in stages.items()}
         kept.parent.mkdir(parents=True, exist_ok=True)
-        torch.save({"args": first, "lora": trainable, "thinker": path.state_dict(), "log": log}, kept)
+        replace(kept, lambda p: torch.save({"args": first, "lora": trainable, "thinker": path.state_dict(), "log": log}, p))
         torch.cuda.empty_cache()
 
     # Stage 2

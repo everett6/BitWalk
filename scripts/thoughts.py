@@ -5,6 +5,8 @@ from __future__ import annotations
 import random
 import re
 import string
+from collections import Counter
+from copy import copy
 from typing import NamedTuple
 
 import torch
@@ -28,6 +30,7 @@ class Row(NamedTuple):
     steps: list[str]
     answer: str
     program: tuple[Problem, str] | None = None  # repair only: the task and its broken code
+    aliases: tuple[str, ...] = ()  # other right answers
 
 
 def chain(rng: random.Random, hops: int, places: int = PLACES) -> Row:
@@ -137,7 +140,7 @@ def kernels(tok, most: int = 5) -> tuple[dict[int, list[Row]], dict[int, list[Ro
 
 def pieces(task: str, batch: int) -> tuple[int, int]:
     """Backward passes per batch and problems in each: the LLM needs about 1.2 MB per token, and these two have long prompts."""
-    parts = -(-batch // (8 if task in ("kernels", "repair") else 16))
+    parts = -(-batch // (8 if task in ("kernels", "repair", "musique") else 16))
     return parts, -(-batch // parts)
 
 
@@ -163,9 +166,8 @@ class Lab:
         hidden = mask.clone()
         for row, q in zip(hidden, questions):
             row[-len(q) :] = 0
-        texts = encode(self.tok, [s for r in rows for s in r.steps])
-        k = len(rows[0].steps)
-        return Batch(ids, mask, hidden, [texts[i * k : i * k + k] for i in range(len(rows))], encode(self.tok, [r.answer for r in rows]))
+        texts = iter(encode(self.tok, [s for r in rows for s in r.steps]))
+        return Batch(ids, mask, hidden, [[next(texts) for _ in r.steps] for r in rows], encode(self.tok, [r.answer for r in rows]))
 
     def tail(self, b: Batch, gone: int = 0, answer: bool = True) -> tuple[Tensor, Tensor]:
         """What is written after ``gone`` hidden steps, and its labels; the fixed words "Answer:" teach nothing."""
@@ -179,14 +181,22 @@ class Lab:
         pad = lambda xs, x: torch.tensor([r + [x] * (width - len(r)) for r in xs], device="cuda")  # noqa: E731
         return pad(rows, self.eos), pad(labels, -100)
 
-    def read(self, b: Batch | None, mask: Tensor | None, soft: Tensor | None, tail: Tensor, labels: Tensor) -> Tensor:
-        """Mean loss per row for each column of ``tail``, summed: after the prompt (if any) and the soft tokens (if any)."""
-        parts = ([self.embed(b.ids)] if b else []) + ([soft.to(self.embed.weight.dtype)] if soft is not None else [])
+    def read(self, b: Batch | None, mask: Tensor | None, soft: Tensor | None, tail: Tensor, labels: Tensor, past=None) -> Tensor:
+        """Mean loss per row for each column of ``tail``, summed: after the prompt (if any) and the soft tokens (if any).
+
+        ``past`` is the frozen LLM's cache of the prompt, which is then not read again. It stays as it was.
+        """
+        if past is not None:
+            past = copy(past)
+            past.layers = [copy(layer) for layer in past.layers]
+        parts = ([self.embed(b.ids)] if b and past is None else []) + ([soft.to(self.embed.weight.dtype)] if soft is not None else [])
         if not parts:  # nothing comes before the first token, so nothing can predict it
             labels = labels[:, 1:]
         x = torch.cat([*parts, self.embed(tail[:, :-1])], 1)
-        seen = F.pad(mask, (0, x.shape[1] - mask.shape[1]), value=1) if b else None
-        out = self.core.model(inputs_embeds=x, attention_mask=seen, use_cache=False).last_hidden_state[:, -labels.shape[1] :]
+        seen = F.pad(mask, (0, x.shape[1] - (mask.shape[1] if past is None else 0)), value=1) if b else None
+        # A hidden question takes up no positions, as in ``write``.
+        at = None if past is None else (seen.cumsum(-1) - 1).clamp(min=0)[:, -x.shape[1] :]
+        out = self.core.model(inputs_embeds=x, attention_mask=seen, position_ids=at, past_key_values=past, use_cache=past is not None).last_hidden_state[:, -labels.shape[1] :]
         return self.loss(out, labels)
 
     def follow(self, out, mask: Tensor, tail: Tensor, labels: Tensor) -> Tensor:
@@ -225,16 +235,20 @@ class Words:
 
     def __init__(self, lab: Lab, rows: list[Row]):
         steps = encode(lab.tok, [s for r in rows for s in r.steps])
-        self.tokens = max(map(len, steps))
-        assert self.tokens <= 16, "one thought stands for at most 16 tokens"
-        used = sorted({t for s in steps for t in s})
+        self.tokens = min(32, max(map(len, steps)))
+        # shortcut: rarer words are not taught, or one batch of long steps would need several GB; sample wrong words if they matter.
+        used = sorted(t for t, _ in Counter(t for s in steps for t in s).most_common(16384))
         self.vectors = lab.embed.weight[used].detach().float()
         self.row = {t: i for i, t in enumerate(used)}
 
-    def rows(self, b: Batch) -> Tensor:
-        """(n, K, tokens) rows of ``vectors``; padding and unknown words are -100."""
-        fill = lambda s: ([self.row.get(t, -100) for t in s] + [-100] * self.tokens)[: self.tokens]  # noqa: E731
-        return torch.tensor([[fill(s) for s in steps] for steps in b.steps], device="cuda")
+    def rows(self, b: Batch, ticks: int = 0, unknown: int = -100) -> Tensor:
+        """(n, K, tokens) rows of ``vectors``; padding is -100. Too long steps keep their end, where the result stands.
+
+        With ``ticks`` every problem gets that many steps: after its last one it holds on to it.
+        """
+        fill = lambda s: ([self.row.get(t, unknown) for t in s[-self.tokens :]] + [-100] * self.tokens)[: self.tokens]  # noqa: E731
+        whole = [(steps + steps[-1:] * ticks)[:ticks] if ticks else steps for steps in b.steps]
+        return torch.tensor([[fill(s) for s in steps] for steps in whole], device=self.vectors.device)
 
 
 def same(text: str, row: Row) -> bool:

@@ -1,5 +1,29 @@
 # BitWalk
 
+## TL;DR
+
+**A small network can think for 64 steps in 64-bit integers, without calling the language model and without writing a word.**
+
+![1.5B deduction and school maths, 64-step thinking core and speed, each next to its strongest rival](results/figures/hero.png)
+
+- **Longer than trained.** The thinking core trains on sums of 2 to 8 steps and still gets 98.0% right at 64. With another problem's
+  thoughts it gets 13.7%, so the thoughts do the work.
+- **Further than Coconut.** In a 1.5B model, learned `int64` thoughts solve 77.0% of deductions longer than any in training; Coconut's free vectors 50.0%.
+- **Fast.** One thinking step takes 0.40 ms on an RTX 5070, 5.5 times faster than plain PyTorch.
+- **Not on real maths.** On GSM8K school maths the same 1.5B model gets 11.7% with learned `int64` thoughts, 14.1% with Coconut, 30.5%
+  answering directly and 63.3% with written steps. Hidden thoughts of either kind made it worse.
+- **What it does not show.** Written steps still get 100% on that deduction, and free vectors in the same core get 99.6% on the
+  sums. These are made-up tasks with one seed each.
+
+**Reproduce the 64-step sums in about 12 minutes** on one NVIDIA GPU with 12 GB, plus the download of a 0.5B model
+(about 1 GB). Our own run of this command gave 97.7% at 64 steps:
+
+```bash
+git clone https://github.com/everett6/BitWalk && cd BitWalk && pip install -r requirements.txt && python scripts/bench_thinking_core.py --tasks sums --arms bitwalk_core_1path --allow_download --out results/quickstart
+```
+
+## What this is
+
 BitWalk is a research project about one question: **can a language model think or plan in single 64-bit integers instead of written
 text?** A plan of up to 32 steps is packed into one `int64`, turned into one vector without any loss, and given to the model as one
 *soft token* (a vector that takes the place of a word). The repository holds the PyTorch code, 27 benchmark scripts with controls, and every
@@ -21,11 +45,12 @@ result, including the ones that failed. Everything ran on one desktop GPU, an RT
 | Does search plus a soft token solve grid puzzles? | 97.3% | 35.5% written reasoning; 97.1% search without the LLM | **Yes**, thanks to the search |
 | Can hidden `int64` thoughts follow a chain? (0.5B model) | 100% at 1-16 steps | 6% with another question's thoughts | **Yes**, after staged training |
 | Do they go further than training? (1.5B model, deduction) | 77.0% at 5-6 steps, trained on 2-4 | Coconut 50.0%; written steps 100% | **Better than Coconut**, one seed |
-| Can small extra layers think alone for 64 steps? | chain 97.7%, sums 17.2% | 2.7% and 10.5% with another problem's thoughts | **Chain yes, sums only partly** |
+| Do hidden thoughts solve school maths? (1.5B model, GSM8K) | 11.7% | 63.3% written steps; 30.5% direct answer; 14.1% Coconut | **No** |
+| Can small extra layers think alone for 64 steps? | chain 99.2%, sums 98.0% | 2.3% and 13.7% with another problem's thoughts; 99.6% with free vectors | **Yes**, but free vectors are as good |
 | Can two agents talk in `int64` packets? | 100% | 1.2% with another pair's packets | **Yes**, after being taught |
 | Can a coding agent keep a small memory? | 96.9% with 2.3 MB | 100% with 66 MB | **Yes**, on small made-up repositories |
 | Does a lookup table recall new facts? | 89.1% | 3.9% LoRA | **Yes**, facts only |
-| Does recording the core on the GPU make it faster? | 0.40 ms per step | 2.22 ms in plain PyTorch | **Yes**, 4 to 6 times |
+| Does recording the core on the GPU make it faster? | 0.40 ms per step | 2.22 ms in plain PyTorch | **Yes**, 5.5 times |
 | Does tree search over hidden thoughts help? | 82.4% | 82.4% with one path | **No** |
 | Does a plan help maths? | 6.8% | 8.6% normal model | **No** |
 | Does a plan help writing or GPU kernels? | level with plain fine-tuning | | **Not shown** |
@@ -204,12 +229,13 @@ repositories only.
 | `bridge.py` | Turns a plan vector into a soft token, and trains a model to read it |
 | `fsq_language.py` | 64 learned bits per thought |
 | `thinking_core.py` | Small layers that think from `int64` to `int64`, as one path or a tree |
-| `triton_kernels.py` | Two fused GPU kernels for packing and encoding, with a PyTorch fallback |
+| `triton_kernels.py` | Three fused GPU kernels: packing, encoding and the Sokoban rules, with a PyTorch fallback |
 | `latent_tree.py`, `stacked_25d.py` | Hidden thoughts inside the LLM: one path, a tree, or two planes |
 | `rl.py`, `unified_engine.py` | Search over packed plans, and plans longer than one `int64` |
 | `grid.py`, `ppnl.py`, `boxoban.py`, `programs.py` | Rules and search for grids, the PPNL benchmark, Sokoban and list programs |
 | `hypernet.py` | A plan vector that turns weight sliders inside the model |
-| `kv_graph.py` | Long texts as a few picked key-value pairs per chunk |
+| `kv_graph.py` | Long texts as a few picked key-value pairs per chunk, chosen by a learned gate or by the attention they get (H2O) |
+| `verifiers.py` | Exact rewards: programs in a sandbox (bubblewrap or Docker), maths with SymPy, Lean 4 proofs |
 | `harness.py`, `server.py` | A small coding agent, and a local server for OpenCode |
 | `swarm.py` | Agents that exchange `int64` packets, and scores that push away from known answers |
 | `engram.py` | A lookup table in normal memory for stored facts |
@@ -401,7 +427,8 @@ learned from training answers. "Fine-tuned" is the same model and data without B
 
 On kernels BitWalk is level with fine-tuning (+1.5 points, 95% interval -3.0 to +6.0). It beats a wrong plan by 4.5 points
 (0.5 to 8.5), but a plan taken from the answer key gives only 10.0%, so the plan itself is not shown to help. No arm solved a
-KernelBench task. BitWalk did not improve maths. In writing it beats the untrained model, but so does plain fine-tuning, and
+KernelBench task. The KernelBook modules come from code projects that are not in training, but projects copy from each other: of the 300
+candidates the 200 were taken from, 72 are at least 80% like a training module. The scores may partly be memory. BitWalk did not improve maths. In writing it beats the untrained model, but so does plain fine-tuning, and
 a plan made for another prompt does as well (about even in direct comparisons). The gain is from training, not from the plan.
 The writing judge is a 4B model that picks the story matching the prompt 73.5% of the time.
 
@@ -507,7 +534,7 @@ points over both tasks), and random branches do as well as the value head. The t
 exists for only 0.9 points more of the problems, so there is almost nothing to pick. Tracking never passed the first stage, so
 0% there means that the training failed, not that search was tested.
 
-**Hidden thoughts in a 1.5B reasoning model** (`results/coconut_showdown_1_5b_deduction.md`). DeepSeek-R1-Distill-Qwen-1.5B on the same kind of
+**Hidden thoughts in a 1.5B reasoning model** (`results/coconut_showdown_1_5b.md`). DeepSeek-R1-Distill-Qwen-1.5B on the same kind of
 deduction. Trained on 2-4 steps, 128 unseen problems per number of steps. No token after the first thought can see the question.
 
 | Arm | 2-4 steps | 5-6 steps, never trained | With another problem's thoughts | ms per problem |
@@ -525,29 +552,50 @@ task. It also got help that Coconut did not: a head that reads the written steps
 head before each new thought. Arms with hidden thoughts trained for 12,000 steps, the others for 6,000. Written steps still win, and are
 slightly faster here. The untrained model was cut off at 1,024 tokens, which most of its answers reached.
 
-The other half of this benchmark, real school maths from GSM8K, is still running.
+The same arms on GSM8K, real school maths, 128 random test problems. The question itself is hidden after the first thought; the story stays visible:
 
-**A thinking core beside the LLM** (`results/thinking_core_1path.md`). The 0.5B model is frozen. It reads the prompt once, the core takes all
-steps alone, and the model writes the answer from two soft tokens. Trained on 2 to 8 steps, 256 unseen problems per length:
+| Arm | Correct | With another problem's thoughts | Tokens written | ms per problem |
+|---|---:|---:|---:|---:|
+| Untrained model, its own long reasoning | 61.7% or more | | 858 | 939 (in batches) |
+| Direct answer | 30.5% | | 2 | 55 |
+| Written steps | **63.3%** | | 40 | 549 |
+| Coconut: free vectors | 14.1% | 9.4% | 3 | 149 |
+| BitWalk, first version | 14.8% | 10.9% | 3 | 150 |
+| BitWalk, learned bits | 11.7% | 10.2% | 3 | 142 |
+
+**Hidden thoughts failed here.** All three kinds do worse than answering directly, and only a little better than with another problem's
+thoughts, so they carry almost nothing useful. With 128 problems the three cannot be told apart. The training set is small (7,335 problems;
+Coconut's paper used 385,000). The untrained score is a lower limit: its answer reader counts replies such as `18 hours` as wrong
+when 18 is right, and we have not measured how often that happened.
+
+**A thinking core beside the LLM** (`results/thinking_core_head2head_sums.md`, `results/thinking_core_head2head_chain.md`). The 0.5B model
+is frozen. It reads the prompt once, the core takes all steps alone, and the model writes the answer from two soft tokens. Trained on 2 to
+8 steps, 256 unseen problems per length, one seed. "Free vectors" is the same core without the snap to `int64`:
 
 | Task | 4 steps | 8 | 16 | 32 | 64 |
 |---|---:|---:|---:|---:|---:|
-| Chain: follow a shuffled map | 100.0% | 99.2% | 99.2% | 99.6% | 97.7% |
-| Chain, another problem's thoughts | 2.7% | 1.2% | 3.1% | 3.9% | 2.7% |
-| Sums: follow the map and add numbers | 73.8% | 60.2% | 45.7% | 32.4% | 17.2% |
-| Sums, another problem's thoughts | 10.2% | 9.4% | 10.9% | 7.8% | 10.5% |
+| Chain, `int64` | 100.0% | 100.0% | 100.0% | 98.8% | 99.2% |
+| Chain, free vectors | 100.0% | 100.0% | 100.0% | 100.0% | 99.6% |
+| Chain, `int64` of another problem | 2.7% | 1.2% | 3.1% | 3.9% | 2.3% |
+| Sums, `int64` | 99.2% | 99.6% | 99.2% | 98.8% | 98.0% |
+| Sums, free vectors | 100.0% | 100.0% | 100.0% | 100.0% | 99.6% |
+| Sums, `int64` of another problem | 14.1% | 10.9% | 10.5% | 12.1% | 13.7% |
 
-Chain holds up to eight times the longest training length. **Sums works only partly:** the first step is right 98% of the time, but errors
-pile up, and by 64 steps little is left. Three earlier versions of sums stayed at guessing (about 10%). What changed:
+Both cores hold up to eight times the longest training length. **Free vectors do not drift here**, so this does not show that `int64`
+thoughts are more stable; they are about as good, at 64 bits per register instead of 256 half-precision numbers (4,096 bits).
 
-1. Each word now also sees the four words before it, so a number can be linked to its letter.
-2. Training starts with short lists of 4 lines and grows to 20. Finding one line among 20 is learned late and suddenly, or never.
-3. Digits are pulled apart. To the model all digits are nearly the same word (cosine similarity 0.71, letters 0.37), so the core learned to
-   read letters but not numbers.
-4. The layers that read the prompt learn four times faster than before.
+An earlier version (`results/thinking_core_1path.md`) fell from 73.8% to 17.2% on sums. Four changes were then made together, so it is not
+known which one mattered:
 
-The training loss was still falling at the end, so longer training may help; that was not tested. Only this one arm has run in full. The
-comparison with Coconut in the same layers, written steps and the tree has not.
+1. The LLM's states are normalized per channel with running statistics instead of within each word.
+2. Training starts a step from the right thought in 80% of the cases at first and 20% at the end, and flips one or two random bits in 15%.
+3. The core and the answer bridge have separate gradient limits.
+4. Matching the right next thought counts most in the loss; reading it back as words counts a quarter.
+
+Still needed from before: each word sees the four words before it, training starts with lists of 4 lines that grow to 20, digits are pulled
+apart (to the model they are nearly the same word), and the layers that read the prompt learn four times faster.
+
+Written steps and the tree have not been run in full on these tasks.
 
 **Two planes of thoughts** (`Stacked25DReasoner`, `results/stacked_25d.md`). One `int64` plans the rooms to cross, then one per room plans the moves.
 128 unseen 16x16 mazes with one route of 36 to 48 moves:
@@ -609,12 +657,10 @@ The table itself takes another 64 MB of CPU memory. It recalls stored facts; it 
 
 ![The main benchmarks: the model alone, BitWalk and the strongest simple control](results/figures/fig5_all_results.png)
 
-The chart does not yet include the 1.5B model and the thinking core.
-
 **Overall.** Search with a rule checker makes a small model far better at puzzles. The soft token carries the plan to the model, but
 nothing here shows it beats writing the plan as text. Hidden `int64` thoughts can carry a chain of simple steps when training forces the
-model to use them. That is shown on two made-up tasks, following a chain and deduction, and partly on a third, adding up numbers with a
-separate thinking core. Hidden thoughts failed on long mazes. Story arcs scored with a self-written rubric do not beat plain fine-tuning.
+model to use them. That is shown on three made-up tasks: following a chain, deduction, and adding up numbers with a separate
+thinking core. Hidden thoughts failed on long mazes. Story arcs scored with a self-written rubric do not beat plain fine-tuning.
 Packets between two agents, a lookup table and a small agent memory work on made-up tests.
 
 ### Speed of the thinking core
@@ -632,8 +678,19 @@ uses these kernels whenever CUDA and Triton are there; results and gradients mat
 
 Nearly all of the gain is the recording: before it, Python spent more time launching operations than the GPU spent on them. The kernels
 alone are 3 to 11 times faster than the operations they replace, but those are a small part of a step. The price is memory: a recorded
-training graph keeps 3 to 6 times as much. Each number of steps and prompt shape needs its own recording. The training loop of
-`bench_thinking_core.py` does not use it yet. All sizes: [results/kernel_speedup.md](results/kernel_speedup.md).
+training graph keeps 3 to 6 times as much. Each number of steps and prompt shape needs its own recording.
+`bench_thinking_core.py` uses it for evaluation, and for training once its lists have reached full length. All sizes: [results/kernel_speedup.md](results/kernel_speedup.md).
+
+A third kernel plays the Sokoban rules. One search of 32,768 walks on each of two levels, median of 5:
+
+| ms | PyTorch | Kernel | Faster |
+|---|---:|---:|---:|
+| Rules only | 24.6 | 0.3 | 73 times |
+| Whole search, random moves | 34.1 | 2.4 | 14 times |
+| Whole search, trained proposer | 147.5 | 111.5 | 1.3 times |
+
+With the trained proposer, nearly all the time goes into the proposer network, which the kernel does not touch. The results in this
+README were measured before this kernel existed.
 
 ## Reproduce
 
@@ -668,9 +725,11 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_swarm_and_engram_llm.py    # ~1 h
 .venv/bin/python scripts/bench_coconut_showdown.py    # many hours; continues after a stop
 .venv/bin/python scripts/bench_emergent_language.py  # not run in full yet; needs data/kernelbook, or --tasks chain sums
-.venv/bin/python scripts/bench_thinking_core.py      # ~11 h; only the one-path arm on chain and sums has run so far
+.venv/bin/python scripts/bench_thinking_core.py      # about 8 hours for all tasks and arms, projected from 50 steps each; only the two one-path cores on chain and sums have run in full
+.venv/bin/python scripts/bench_thinking_core_english.py --allow_download   # MuSiQue and GSM8K; not run yet, needs about 11 GB of free GPU memory
+.venv/bin/python scripts/split_audit.py       # 32 s, CPU: no test problem of chain, sums, MuSiQue or GSM8K is in training
 .venv/bin/python scripts/bench_kernel_speedup.py    # ~3 min, needs CUDA and Triton
-.venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results
+.venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results, also the chart at the top; new runs appear by themselves
 ```
 
 ## Limits
@@ -681,10 +740,11 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 - **Text is a strong rival.** A plan written as text was about as good as the soft token or better, and written steps as good as hidden
   thoughts or better.
 - **Design choices followed failures.** Several arms were redesigned after a failed run on the same task, as their sections say.
-- **Unfinished.** GSM8K on the 1.5B model is running. `bench_emergent_language.py` and most arms of `bench_thinking_core.py` have not run in full.
+- **Unfinished.** `bench_emergent_language.py` and most arms of `bench_thinking_core.py` have not run in full.
 
-The kernel judge runs generated code in the same process as its checks, so code
-written to cheat could fake a pass; no such case was looked for. The server was tested with a client that sends OpenCode's format, not with OpenCode itself.
+The kernel results above come from a judge that ran generated code in the same process as its checks, so code
+written to cheat could have faked a pass; no such case was looked for. The judge now keeps the right outputs in a separate sandbox, but the
+kernels have not been judged again, and it still takes a kernel's own word for its speed. The server was tested with a client that sends OpenCode's format, not with OpenCode itself.
 
 The paper with the theory, diagrams and all results is [paper/main.pdf](paper/main.pdf) (source: `paper/main.tex`).
 

@@ -60,7 +60,8 @@ class RunningNorm(nn.Module):
         self.register_buffer("square", torch.ones(d))
         self.register_buffer("seen", torch.zeros(()))
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor, mask: Tensor | None = None) -> Tensor:
+        """``mask`` (the shape of x without its last axis) keeps padding out of the statistics."""
         x = x.float()
         if self.training:
             with torch.no_grad():
@@ -68,8 +69,10 @@ class RunningNorm(nn.Module):
                 self.seen = self.seen + 1
                 new = (1 / self.seen).clamp(min=0.01)
                 # New tensors, not in place: earlier thoughts of the same problem still need the old ones going back.
-                self.mean = self.mean.lerp(rows.mean(0), new)
-                self.square = self.square.lerp(rows.square().mean(0), new)
+                share = torch.ones_like(rows[:, :1]) if mask is None else mask.flatten()[:, None].float()
+                share = share / share.sum().clamp(min=1)
+                self.mean = self.mean.lerp((share * rows).sum(0), new)
+                self.square = self.square.lerp((share * rows.square()).sum(0), new)
         return (x - self.mean) / (self.square - self.mean.square()).clamp(min=1e-4).sqrt()
 
 

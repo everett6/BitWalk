@@ -1,7 +1,7 @@
-"""Fused GPU kernels for the two bit operations of a thought: logits -> int64, and int64 -> rotary vector.
+"""Fused GPU kernels: the two bit operations of a thought (logits -> int64, int64 -> rotary vector) and the Boxoban rules.
 
-Each does in one launch what takes PyTorch many (packing alone is a loop over 32 symbols). Without CUDA or Triton both functions
-run the plain PyTorch reference instead, with the same results and gradients.
+Each does in one launch what takes PyTorch many . Without CUDA or Triton the callers run the
+plain PyTorch reference instead, with the same results and gradients.
 """
 
 from __future__ import annotations
@@ -64,6 +64,44 @@ if triton is not None:
         at, mask = row * N + i, i < N
         p = tl.sigmoid(tl.load(z + at, mask=mask, other=0.0) * sharp)
         tl.store(out + at, tl.load(grad + at, mask=mask, other=0.0) * p * (1 - p) * sharp, mask=mask)
+
+
+    @triton.jit
+    def _has(low, high, cell):
+        return ((tl.where(cell < 50, low, high) >> (cell % 50)) & 1) != 0
+
+    @triton.jit
+    def _play(walls, goals, boxes, player, cost, symbols, length, moved, best, each, total, T: tl.constexpr, BLOCK: tl.constexpr):
+        row = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+        real, level = row < total, row // each
+        wall0, wall1 = tl.load(walls + 2 * level, mask=real, other=0), tl.load(walls + 2 * level + 1, mask=real, other=0)
+        goal0, goal1 = tl.load(goals + 2 * level, mask=real, other=0), tl.load(goals + 2 * level + 1, mask=real, other=0)
+        box0, box1 = tl.load(boxes + 2 * level, mask=real, other=0), tl.load(boxes + 2 * level + 1, mask=real, other=0)
+        pos, none = tl.load(player + level, mask=real, other=0), tl.zeros([BLOCK], dtype=tl.int64)
+        one, used = none + 1, none + 999
+        price, top = tl.zeros([BLOCK], dtype=tl.float32), tl.full([BLOCK], -1e4, dtype=tl.float32)
+        for cell in range(100):
+            here = tl.load(cost + level * 100 + cell, mask=real, other=0.0)
+            price += tl.where(_has(box0, box1, none + cell), here, 0.0)
+        for t in range(T):
+            move = tl.load(symbols + row * T + t, mask=real, other=0)
+            step = tl.where(move == 0, none - 10, tl.where(move == 1, none + 10, tl.where(move == 2, none - 1, one)))
+            ahead = pos + step
+            beyond = tl.minimum(tl.maximum(ahead + step, none), none + 99)
+            push = _has(box0, box1, ahead)
+            stuck = push & (_has(wall0, wall1, beyond) | _has(box0, box1, beyond))
+            ok = (~_has(wall0, wall1, ahead)) & (~stuck) & (used == 999)
+            shove = push & ok
+            box0 ^= tl.where(shove & (ahead < 50), one << (ahead % 50), none) ^ tl.where(shove & (beyond < 50), one << (beyond % 50), none)
+            box1 ^= tl.where(shove & (ahead >= 50), one << (ahead % 50), none) ^ tl.where(shove & (beyond >= 50), one << (beyond % 50), none)
+            pos = tl.where(ok, ahead, pos)
+            used = tl.where((used == 999) & (((box0 & ~goal0) | (box1 & ~goal1)) == 0), none + t + 1, used)
+            # Whole numbers, so adding only what a push changes gives exactly the full sum.
+            price += tl.load(cost + level * 100 + beyond, mask=real & shove, other=0.0) - tl.load(cost + level * 100 + ahead, mask=real & shove, other=0.0)
+            top = tl.maximum(top, -price)
+            tl.store(moved + row * T + t, ok.to(tl.uint8), mask=real)
+        tl.store(length + row, used, mask=real)
+        tl.store(best + row, top, mask=real)
 
 
 def _sizes(**sizes: int) -> dict[str, int]:
@@ -131,3 +169,15 @@ def fused_ste_bitpack(z: Tensor, tau: float = 1.0) -> tuple[Tensor, Tensor]:
     p, on = (z / tau).sigmoid(), z > 0
     codes = (on.long() << torch.arange(z.shape[-1], device=z.device)).sum(-1)
     return codes, on.to(z.dtype) + (p - p.detach())
+
+
+def fused_play(walls: Tensor, goals: Tensor, boxes: Tensor, player: Tensor, cost: Tensor, symbols: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    """The loop of ``boxoban.play`` in one launch: boards (B, 100) as two int64 each, walks (B, N, T) -> length, moved, best."""
+    b, n, steps = symbols.shape
+    half = torch.arange(50, device=symbols.device)
+    pack = lambda x: (x.unflatten(-1, (2, 50)).long() << half).sum(-1)  # noqa: E731
+    length = torch.empty((b, n), dtype=torch.int64, device=symbols.device)
+    best, moved = torch.empty((b, n), device=symbols.device), torch.empty((b, n, steps), dtype=torch.uint8, device=symbols.device)
+    boards = [pack(x) for x in (walls, goals, boxes)]
+    _play[(triton.cdiv(b * n, 128),)](*boards, player.long().contiguous(), cost.contiguous(), symbols.long().contiguous(), length, moved, best, n, b * n, T=steps, BLOCK=128)
+    return length, moved.bool(), best

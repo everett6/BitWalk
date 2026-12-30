@@ -532,6 +532,11 @@ only in training reads the written step back out of the bits. These thoughts car
 This arm was designed after the first BitWalk arm had failed on the same task, and Coconut had no such head and none of its 3,200 extra problems per new thought. All arms with hidden thoughts
 trained for 12,000 steps, the others for 6,000. The untrained model was cut off at 1,024 tokens. Written steps remain best.
 
+\paragraph{School mathematics.} We ran the same arms on 128 random GSM8K test problems. Written steps get 63.3\%, a direct answer 30.5\%. Coconut gets 14.1\%, the first
+BitWalk version 14.8\% and learned bits 11.7\%; with another problem's thoughts they get 9.4\%, 10.9\% and 10.2\%. Hidden thoughts therefore failed: they are worse than no
+thoughts and carry almost nothing about the problem. The training set has only 7,335 problems. The untrained model gets at least 61.7\%; its answer
+reader rejects some right answers that carry a unit, so this is a lower limit.
+
 \subsection{A thinking core beside the model}
 Here the 0.5B model is frozen and reads the prompt once. Four small layers with 8.0 million parameters then step from two 64-bit integers to the next two, looking facts up in the prompt,
 and the model writes the answer from two soft tokens. Training shows 2--8 steps (Table~\ref{tab:core}).
@@ -541,21 +546,26 @@ and the model writes the answer from two soft tokens. Training shows 2--8 steps 
 \toprule
 Task & 4 steps & 8 & 16 & 32 & 64 \\
 \midrule
-Chain & 100.0 & 99.2 & 99.2 & 99.6 & 97.7 \\
-Chain, swapped thoughts & 2.7 & 1.2 & 3.1 & 3.9 & 2.7 \\
-Sums & 73.8 & 60.2 & 45.7 & 32.4 & 17.2 \\
-Sums, swapped thoughts & 10.2 & 9.4 & 10.9 & 7.8 & 10.5 \\
+Chain, 64-bit integers & 100.0 & 100.0 & 100.0 & 98.8 & 99.2 \\
+Chain, free vectors & 100.0 & 100.0 & 100.0 & 100.0 & 99.6 \\
+Chain, swapped integers & 2.7 & 1.2 & 3.1 & 3.9 & 2.3 \\
+Sums, 64-bit integers & 99.2 & 99.6 & 99.2 & 98.8 & 98.0 \\
+Sums, free vectors & 100.0 & 100.0 & 100.0 & 100.0 & 99.6 \\
+Sums, swapped integers & 14.1 & 10.9 & 10.5 & 12.1 & 13.7 \\
 \bottomrule
 \end{tabular}
 \caption{The thinking core, correct answers (\%), 256 unseen problems per length. A guess gives about 5\% on chain and 10\% on sums.}
 \label{tab:core}
 \end{table}
-On chain the core holds up at eight times the longest training length. Sums works only in part: the first step is right 98\% of the time and errors then add up. Three earlier versions stayed at guessing on sums. The core now
-sees the four words before each word, starts on lists of 4 lines that grow to 20, whitens the word vectors, because digits are nearly parallel (cosine 0.71, letters 0.37), and
-learns to read the prompt at four times the earlier rate. The comparisons with free vectors, written steps and a tree in the same layers have not been run.
+Both cores hold up at eight times the longest training length. Free vectors in the same layers do not drift, so these tasks do not show that integers are more stable, only that
+they are about as good. An earlier version fell from 73.8\% to 17.2\% on sums. Four changes were made together, so their shares are unknown: running per-channel normalization of the
+prompt states; scheduled sampling from 0.8 to 0.2 with one or two flipped bits in 15\% of the training steps, supervised with the clean next state; separate gradient clipping for the
+core and the answer bridge; and loss weights of 1.0 for matching the next state, 0.25 for reading it back and 0.02 for balanced bits. As before, the core sees the four words before
+each word, starts on lists of 4 lines that grow to 20, whitens the word vectors, because digits are nearly parallel (cosine 0.71, letters 0.37), and learns to read the prompt at four
+times the earlier rate. All results are from one seed; written steps and a tree have not been run in full.
 
 Python spends more time launching the operations of a step than the GPU spends on them. Recording all 64 steps as one CUDA graph cuts a step from 2.22 to 0.45~ms, and from 5.07 to 1.20~ms with the backward pass.
-Two fused kernels for packing and encoding bring this to 0.40 and 1.14~ms. A recorded training graph reserves 638~MB instead of 112~MB.
+Two fused kernels for packing and encoding bring this to 0.40 and 1.14~ms. A third kernel for the Sokoban rules makes a random search 14 times faster, but a search with the trained proposer only 1.3 times. A recorded training graph reserves 638~MB instead of 112~MB.
 
 \section{Tasks without a rule checker}
 Mathematics, story writing and GPU kernels offer nothing to search against, so the proposer must guess a plan (Table~\ref{tab:open}).
@@ -583,7 +593,7 @@ answers of the normal model reaches 13.6\%, against 10.2\% for eight BitWalk pla
 blind comparisons of stories, BitWalk beats the normal model 72.0\% of the time but plain fine-tuning only 45.2\% (95\% interval 39.5 to 50.8). Stories with the right
 plan win only 44.5\% against stories with another prompt's plan. The judge, a 4B model, picks the story that fits the prompt 73.5\% of the time.
 On held-out KernelBook modules BitWalk is 1.5 points ahead of plain fine-tuning (95\% interval $-3.0$ to $+6.0$), and the plan from the answer key is
-no better, so the plan is not shown to help. No arm solved any of 100 KernelBench~\cite{kernelbench} level-1 tasks.
+no better, so the plan is not shown to help. These modules come from projects outside the training set, but 72 of the 300 candidates they were drawn from are at least 80\% like a training module, so the scores may partly be memory. No arm solved any of 100 KernelBench~\cite{kernelbench} level-1 tasks.
 
 \paragraph{Arcs chosen with a self-written rubric.} In a second writing test the four symbols are story moves: set an anchor, raise the tension, shift the view, and stop. The
 builder writes three criteria per prompt, a small critic trained on the builder's own grades scores 64 arcs of up to 16 moves, and arcs like known clich\'es lose
@@ -649,7 +659,7 @@ A plan of 32 two-bit moves fits exactly in one vector, and a small language mode
 from a verified search make the model much better at puzzles, but the search deserves the credit, and plain text carries
 the plan equally well, and better when plans are long. Without a planner, the model uses 64-bit thoughts of its own only
 after staged training, which works on two synthetic tasks and fails on long mazes and, inside the model itself, on a third. Small picked memories and taught 64-bit
-messages work well on synthetic tests. On a 1.5B model, learned 64-bit thoughts reached longer deductions than free vectors, in one seed and with extra training help. A small core beside a frozen model follows chains for 64 steps, but adds numbers reliably only for the first few.
+messages work well on synthetic tests. On a 1.5B model, learned 64-bit thoughts reached longer deductions than free vectors, in one seed and with extra training help. A small core beside a frozen model follows chains for 64 steps, but adds numbers reliably only for the first few. On real school mathematics hidden thoughts of every kind did worse than answering directly.
 
 \begin{thebibliography}{99}\small
 \bibitem{coconut} S. Hao et al. Training large language models to reason in a continuous latent space. arXiv:2412.06769.

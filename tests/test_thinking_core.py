@@ -3,6 +3,7 @@ import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
 from bitwalk.thinking_core import Contrast, BitWalkThinkingCore
+from bitwalk.fsq_language import RunningNorm
 
 VOCAB, D = 50, 32
 
@@ -106,6 +107,7 @@ def test_a_word_sees_the_four_before_it_and_never_a_later_one():
     core, *_ = make()
     words, mask = torch.randn(1, 12, core.encode.facts[1][1].in_features), torch.ones(1, 12, dtype=torch.long)
     hidden = torch.zeros_like(words)
+    core.eval()  # the running statistics must not move between two calls
     core.encode.mix.forward = lambda x, mask: x  # only the window
     memory = lambda w: core.encode(hidden, w, mask)[1][0]  # noqa: E731
     other = words.clone()
@@ -120,3 +122,26 @@ def test_words_that_look_alike_become_easy_to_tell_apart():
     alike = lambda x: torch.nn.functional.cosine_similarity(x[0], x[1], dim=0)  # noqa: E731
     assert alike(digits) > 0.95 and alike(Contrast(words)(digits)) < 0.3
     assert Contrast(words)(100 * torch.randn(5, 64)).abs().max() <= 10
+
+
+def test_one_or_two_bits_flip_in_the_asked_share_of_problems():
+    torch.manual_seed(0)
+    for snap in (True, False):
+        core = BitWalkThinkingCore(torch.randn(50, 32), d=64, layers=1, heads=4, snap=snap)
+        state = core.snapped(torch.randn(4000, 1, 2, 64))
+        v = core.jolted(state, 0.15)
+        moved = (v - state.v).flatten(1).norm(dim=-1)
+        assert 0.12 < (moved > 1e-3).float().mean() < 0.18
+        assert moved.max() < 0.51  # two flips; one changes a register's vector by 0.25
+        if snap:
+            wrong = (core.fsq.unpack(core.fsq.codec.decode(v)) != core.fsq.unpack(state.codes)).flatten(1).sum(-1)
+            assert set(wrong.tolist()) == {0, 1, 2}
+
+
+def test_the_normalizer_ignores_padding():
+    norm = RunningNorm(4)
+    x = 5 + 3 * torch.randn(8, 400, 4)
+    mask = torch.ones(8, 400)
+    mask[:, :200], x[:, :200] = 0, 1e6
+    y = norm(x, mask)[:, 200:]
+    assert y.mean().abs() < 0.01 and (y.std() - 1).abs() < 0.01

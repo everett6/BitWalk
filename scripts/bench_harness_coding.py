@@ -8,8 +8,10 @@ trained with LoRA on the same worked examples (other repositories from the same 
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import random
+import re
 import sys
 import tempfile
 import time
@@ -22,9 +24,10 @@ from torch import Tensor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import finished_arms, fit, load_lm, out_path, save  # noqa: E402
+from common import finished_arms, fit, load_lm, out_path, replace, save  # noqa: E402
 
 from bitwalk.harness import SYSTEM, BitWalkAgentHarness, sandbox  # noqa: E402
+from bitwalk.verifiers import run_sandboxed, same_value  # noqa: E402
 
 MB = 2**20
 NOUNS = "amber basil cedar delta ember fjord grove hazel ivory jasper kelp lemon maple nickel onyx pearl quartz raven sage topaz umber violet willow zinc".split()
@@ -97,15 +100,44 @@ def write_files(repo: Path, files: dict[str, str]) -> None:
         (repo / name).write_text(text)
 
 
+JUDGE = """
+import importlib, json, os, sys
+job, report = json.load(sys.stdin), os.fdopen(os.dup(1), "w")
+os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+os.mkdir("shop")
+for name, text in job["files"].items():
+    open(name, "w").write(text)
+sys.path.insert(0, os.getcwd())
+out = []
+for module, function, given in job["calls"]:
+    try:
+        out.append(getattr(importlib.import_module(module), function)(given))
+    except Exception:
+        out.append(None)
+report.write(json.dumps(out))
+report.flush()
+"""
+
+
 def resolved(repo: Path, files: dict[str, str]) -> bool:
-    """Judges the agent's ``shop`` with the original tests in a clean folder."""
-    with tempfile.TemporaryDirectory() as clean:
-        write_files(Path(clean), {n: t for n, t in files.items() if not n.startswith("shop/")})
-        # Only plain files with known names: the agent could have left links that point out of its folder.
-        kept = [n for n in files if n.startswith("shop/") and not (repo / "shop").is_symlink() and (repo / n).is_file() and not (repo / n).is_symlink()]
-        write_files(Path(clean), {n: (repo / n).read_text(errors="replace") for n in kept})
-        out = sandbox("pytest --tb=no >/tmp/out; code=$?; tail -1 /tmp/out; echo code $code", Path(clean))
-        return f"{TESTS} passed" in out and out.endswith("code 0")
+    """Judges the agent's ``shop`` by the calls of the original tests.
+
+    The right answers stay out here: code that ran beside pytest could write "55 passed" itself.
+    """
+    calls = [
+        (f"shop.{Path(n).stem.removeprefix('test_')}", name, *map(ast.literal_eval, (given, want)))
+        for n, t in files.items()
+        for name, given, want in re.findall(r"^    assert (\w+)\((.*)\) == (.*)$", t, re.M)
+    ]
+    assert len(calls) == TESTS
+    # Only plain files with known names: the agent could have left links that point out of its folder.
+    kept = [n for n in files if n.startswith("shop/") and not (repo / "shop").is_symlink() and (repo / n).is_file() and not (repo / n).is_symlink()]
+    job = {"files": {n: (repo / n).read_text(errors="replace") for n in kept}, "calls": [c[:3] for c in calls]}
+    status, out = run_sandboxed(JUDGE, json.dumps(job))
+    try:
+        return status == 0 and same_value(json.loads(out), [c[3] for c in calls])
+    except (ValueError, RecursionError):
+        return False
 
 
 def worked(seed: str) -> tuple[list[dict], list[str]]:
@@ -137,7 +169,7 @@ def report(record: dict) -> str:
     lines += [
         "",
         f"{a['n_eval']} unseen repositories from the generator in this script: 5 modules, {TESTS} tests, 2 bugs, at most {a['turns']} turns. "
-        f"Resolved means that all {TESTS} original tests pass in a clean copy after the agent stopped. The trained agents saw "
+        f"Resolved means that all {TESTS} calls of the original tests give the right value in a clean copy after the agent stopped. The trained agents saw "
         f"{a['examples']} worked examples ({a['steps']} steps x {a['accumulate']} turns each); {a['model_id']}; seed {a['seed']}; {minutes:.0f} minutes. "
         "The memory column is the mean size of what is kept of turns older than the newest 512 to 1,023 tokens, at the longest prompt "
         "of a task; the full cache keeps those tokens too. The repositories are much simpler than real ones.",
@@ -163,7 +195,8 @@ def main() -> None:
     if not cache.exists():
         cache.parent.mkdir(exist_ok=True)
         with ThreadPoolExecutor(2) as pool:
-            cache.write_text(json.dumps(list(pool.map(worked, [f"train {args.seed} {i}" for i in range(args.examples)]))))
+            text = json.dumps(list(pool.map(worked, [f"train {args.seed} {i}" for i in range(args.examples)])))
+        replace(cache, lambda p: p.write_text(text))
     examples = json.loads(cache.read_text())
 
     torch.manual_seed(args.seed)

@@ -13,9 +13,10 @@ import time
 import uuid
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .harness import SYSTEM, BitWalkAgentHarness, command_of
 
@@ -23,11 +24,11 @@ NAME = "bitwalk"
 
 
 class ChatRequest(BaseModel):
-    messages: list[dict[str, Any]]
+    messages: list[dict[str, Any]] = Field(min_length=1)
     model: str = NAME
     stream: bool = False
-    max_tokens: int | None = None
-    max_completion_tokens: int | None = None
+    max_tokens: int | None = Field(None, ge=1)
+    max_completion_tokens: int | None = Field(None, ge=1)
     tools: list[dict[str, Any]] | None = None
 
 
@@ -35,8 +36,8 @@ def plain(message: dict) -> dict:
     """Content parts to text, and tool arguments to objects, as chat templates expect."""
     content = message.get("content") or ""
     if isinstance(content, list):
-        content = "\n".join(p.get("text", "") for p in content)
-    out = message | {"content": content}
+        content = "\n".join(p.get("text") or "" for p in content)
+    out = message | {"role": message["role"], "content": content}
     if message.get("tool_calls"):
         out["tool_calls"] = [{"type": "function", "function": f | {"arguments": arguments(f)}} for f in (c["function"] for c in message["tool_calls"])]
     return out
@@ -74,6 +75,8 @@ def tool_calls(text: str) -> tuple[str, list[dict]]:
 
 def create_app(harness: BitWalkAgentHarness) -> FastAPI:
     app, one_at_a_time = FastAPI(title="BitWalk"), threading.Lock()
+    # Another website could point its own name at this computer and read the replies.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.get("/v1/models")
     def models() -> dict:
@@ -81,7 +84,10 @@ def create_app(harness: BitWalkAgentHarness) -> FastAPI:
 
     @app.post("/v1/chat/completions")
     def chat(request: ChatRequest):
-        messages = [plain(m) for m in request.messages]
+        try:
+            messages = [plain(m) for m in request.messages]
+        except (KeyError, TypeError, AttributeError) as e:
+            raise HTTPException(400, f"malformed message: {e!r}") from e
         ran = [c["function"]["arguments"] for m in messages for c in m.get("tool_calls") or []]
         commands = [str(a.get("command", "")) if isinstance(a, dict) else str(a) for a in ran]
         most = min(request.max_completion_tokens or request.max_tokens or 512, 2048)
@@ -90,7 +96,7 @@ def create_app(harness: BitWalkAgentHarness) -> FastAPI:
             # The client's own system prompt is dropped: with another one than in training, the checkpoint stops after one turn.
             messages = [{"role": "system", "content": SYSTEM}] + [as_trained(m) for m in messages if m["role"] != "system"]
         with one_at_a_time:
-            text, length = harness.generate(messages, commands, most, None if bash else request.tools)
+            text, length, cut = harness.generate(messages, commands, most, None if bash else request.tools)
         text, calls = tool_calls(text)
         # The trained checkpoint writes a ```bash block, but clients only run tool calls.
         if bash and command_of(text) == "submit":  # the checkpoint's word for "finished", not a program
@@ -100,7 +106,7 @@ def create_app(harness: BitWalkAgentHarness) -> FastAPI:
             text, calls = tool_calls(f"<tool_call>{json.dumps(call)}</tool_call>")
         made = len(harness.tokenizer(text).input_ids)
         message = {"role": "assistant", "content": text} | ({"tool_calls": calls} if calls else {})
-        end = "tool_calls" if calls else "stop"
+        end = "tool_calls" if calls else "length" if cut else "stop"
         base = {"id": f"chatcmpl-{uuid.uuid4().hex}", "created": int(time.time()), "model": NAME}
         usage = {"prompt_tokens": length, "completion_tokens": made, "total_tokens": length + made}
         if not request.stream:

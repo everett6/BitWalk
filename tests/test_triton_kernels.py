@@ -59,6 +59,7 @@ def test_slices_empty_batches_and_halting_codecs_work(device):
 def test_a_captured_rollout_gives_the_same_thoughts_and_gradients(memory, half):
     torch.manual_seed(0)
     core = BitWalkThinkingCore(torch.randn(50, 32).cuda(), d=64, layers=2, heads=4, memory=memory)
+    core.eval()  # the running statistics must not move between the two ways
     mask = torch.ones(3, 9, device="cuda", dtype=torch.long)
     mask[0, :4] = 0
 
@@ -84,3 +85,37 @@ def test_a_captured_rollout_gives_the_same_thoughts_and_gradients(memory, half):
         kept = first[-1].v.clone()
         core.think(start._replace(v=-start.v), facts, mask, 5, use_cuda_graph=True)
     assert first[-1].v.equal(kept)  # a later call does not overwrite earlier results
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("snap", [True, False])
+def test_a_captured_lesson_gives_the_same_loss_and_gradients(snap):
+    torch.manual_seed(0)
+    core = BitWalkThinkingCore(torch.randn(50, 32).cuda(), d=64, layers=2, heads=4, snap=snap, words=torch.randn(20, 32).cuda())
+    mask, goal = torch.ones(3, 9, device="cuda", dtype=torch.long), torch.randint(0, 20, (3, 4, 8)).cuda()
+    hidden, words = torch.randn(3, 9, 32).cuda(), torch.randn(3, 9, 32).cuda()
+
+    def run(graph: bool, teacher: float):
+        core.zero_grad()
+        core.eval()  # the running statistics must not move between the two ways
+        start, facts = core.begin(hidden, words, mask)
+        last, loss, bits = core.guided(start, facts, mask, goal, teacher, match=1.0, rosetta=0.25, use_cuda_graph=graph)
+        (loss + bits.square().mean()).backward()
+        return last, loss.detach(), {n: p.grad.clone() for n, p in core.named_parameters() if p.grad is not None and p.grad.any()}
+
+    for teacher in (1.0, 0.0):  # certain, so both ways draw the same; the recording must follow the new value
+        (a, x, want), (b, y, got) = run(False, teacher), run(True, teacher)
+        assert torch.allclose(x, y, atol=1e-5) and a.codes.equal(b.codes) and torch.allclose(a.v, b.v, atol=1e-5)
+        assert want.keys() == got.keys() and all((want[n] - got[n]).norm() <= 1e-3 * want[n].norm() + 1e-6 for n in want)
+    assert len(core.graphs) == 1
+    draws = []
+    for _ in range(3):  # chance must be drawn anew at every replay
+        start, facts = core.begin(hidden, words, mask)
+        _, loss, _ = core.guided(start, facts, mask, goal, 0.5, corrupt=0.9, use_cuda_graph=True)
+        loss.backward()
+        draws.append(loss.item())
+    assert len(set(draws)) == 3
+    core.forget()
+    torch.cuda.empty_cache()
+    with torch.no_grad():
+        assert len(core.think(*core.begin(hidden, words, mask), mask, 3, use_cuda_graph=True)) == 3

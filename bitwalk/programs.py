@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import random
-import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor
+
+from .verifiers import run_sandboxed
 
 LOOP, BRANCH, POP, OP = range(4)
 STEPS = 16
@@ -164,11 +165,6 @@ answers = [scope["f"](a) for a in job["inputs"]]
 assert all(type(a) is list for a in answers)
 print(json.dumps(answers))
 """
-# Only system programs and libraries are visible: other folders hold sockets that lead out of the sandbox.
-_SANDBOX = (
-    "bwrap --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin "
-    "--tmpfs /tmp --dev /dev --unshare-all --new-session --die-with-parent --clearenv"
-).split()
 
 
 def sandbox(script: str, payload: dict):
@@ -176,13 +172,10 @@ def sandbox(script: str, payload: dict):
 
     Untrusted code can print anything, so check the value out here and keep expected answers out of the payload.
     """
-    command = [*_SANDBOX, "/usr/bin/python3", "-I", "-S", "-c", script]
+    status, out = run_sandboxed(script, json.dumps(payload), seconds=5)
     try:
-        done = subprocess.run(command, input=json.dumps(payload), capture_output=True, text=True, timeout=5)
-        if done.returncode and done.stderr.startswith("bwrap: "):
-            raise RuntimeError(f"sandbox failed to start: {done.stderr.strip()}")
-        return None if done.returncode else json.loads(done.stdout)
-    except (subprocess.TimeoutExpired, ValueError, RecursionError):
+        return json.loads(out) if status == 0 else None
+    except (ValueError, RecursionError):
         return None
 
 

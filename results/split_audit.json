@@ -1,0 +1,47 @@
+{
+  "args": {
+    "tasks": [
+      "chain",
+      "sums",
+      "musique",
+      "gsm8k"
+    ],
+    "steps": 6000,
+    "batch": 32,
+    "eval_samples": 256,
+    "seed": 0,
+    "near": 0.8,
+    "allow_download": false,
+    "out": "results/split_audit"
+  },
+  "results": {
+    "chain": {
+      "train": 416000,
+      "test": 1280,
+      "same": 0,
+      "near": 0,
+      "pairs": []
+    },
+    "sums": {
+      "train": 416000,
+      "test": 1280,
+      "same": 0,
+      "near": 0,
+      "pairs": []
+    },
+    "musique": {
+      "train": 19938,
+      "test": 2417,
+      "same": 0,
+      "near": 0,
+      "pairs": []
+    },
+    "gsm8k": {
+      "train": 7460,
+      "test": 1319,
+      "same": 0,
+      "near": 0,
+      "pairs": []
+    }
+  }
+}

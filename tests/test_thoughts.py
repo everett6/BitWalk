@@ -54,3 +54,29 @@ def test_repairs_fix_what_the_failing_call_shows():
 def test_answers_are_compared_after_the_word_answer():
     row = chain(random.Random(0), 2)
     assert same(row.steps[0] + "\nAnswer:" + row.answer, row) and not same(row.steps[0], row)
+
+
+def test_a_cached_prompt_gives_the_same_loss_and_gradients():
+    from types import SimpleNamespace
+
+    import torch
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+
+    from thoughts import Lab
+
+    torch.manual_seed(0)
+    config = Qwen2Config(vocab_size=50, hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2)
+    llm = Qwen2ForCausalLM(config).eval().requires_grad_(False)
+    lab = Lab.__new__(Lab)
+    lab.core, lab.embed = llm, llm.get_input_embeddings()
+    b, mask = SimpleNamespace(ids=torch.randint(0, 50, (3, 9))), torch.ones(3, 9, dtype=torch.long)
+    mask[0, :4] = 0
+    past = llm.model(input_ids=b.ids, attention_mask=mask, position_ids=(mask.cumsum(-1) - 1).clamp(min=0), use_cache=True).past_key_values
+    tail, got = torch.randint(0, 50, (3, 5)), []
+    for cache in (None, past, past):  # twice, because one core must not leave its answer in the next one's cache
+        soft = torch.ones(3, 2, 32, requires_grad=True)
+        loss = lab.read(b, mask, soft, tail, tail, cache)
+        loss.backward()
+        got.append((loss.detach(), soft.grad))
+    assert past.get_seq_length() == 9
+    assert all(torch.allclose(x, y, atol=1e-5) for other in got[1:] for x, y in zip(got[0], other))

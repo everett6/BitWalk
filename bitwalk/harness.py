@@ -31,12 +31,12 @@ def sandbox(command: str, repo: Path, seconds: int = 30, limit: int = 200_000) -
     python = {str(Path(p).resolve()) for p in (sys.prefix, sys.base_prefix)}
     box = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/usr", "/usr"]
     box += ["--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin"]
-    box += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", *(a for p in sorted(python) for a in ("--ro-bind", p, p))]
+    box += ["--proc", "/proc", "--dev", "/dev", "--remount-ro", "/dev", "--size", "67108864", "--tmpfs", "/tmp", *(a for p in sorted(python) for a in ("--ro-bind", p, p))]
     box += ["--bind", str(repo), "/repo", "--chdir", "/repo", "--clearenv", "--setenv", "HOME", "/tmp"]
     box += ["--setenv", "PATH", f"{sys.prefix}/bin:/usr/bin", "--setenv", "PYTHONDONTWRITEBYTECODE", "1"]
     box += ["--setenv", "PYTEST_ADDOPTS", "-p no:cacheprovider"]
-    # 2 GB of memory, files of at most 50 MB, and output cut inside the box so that it cannot fill our memory.
-    script = f"ulimit -v 2000000 -f 50000; exec 2>&1; {{ {command}\n}} | head -c {limit}"
+    # 2 GB of memory, files of at most 50 MB, 64 processes, and output cut inside the box so that it cannot fill our memory.
+    script = f"ulimit -v 2000000 -f 50000 -u 64; exec 2>&1; {{ {command}\n}} | head -c {limit}"
     try:
         done = subprocess.run([*box, "bash", "-c", script], capture_output=True, timeout=seconds, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
@@ -49,14 +49,15 @@ def sandbox(command: str, repo: Path, seconds: int = 30, limit: int = 200_000) -
 
 def command_of(reply: str) -> str | None:
     """The first bash block of a reply."""
-    found = re.search(r"```(?:bash|sh)?\n(.*?)```", reply, re.S)
-    return found.group(1).strip() if found else None
+    blocks = re.findall(r"^```(\w*)[^\n]*\n(.*?)```", reply, re.S | re.M)
+    return next((code.strip() for name, code in blocks if name in ("", "bash", "sh", "shell")), None)
 
 
 def kind(command: str) -> int:
     if "pytest" in command:
         return TEST
-    return EDIT if re.search(r"sed -i|>|\btee\b|\bpatch\b|\bgit apply\b", command) else LOOK
+    # Not every > writes a file: 2>&1, 2>/dev/null and -> do not.
+    return EDIT if re.search(r"sed -i|(?<![-=])>(?![>&]|\s*/dev/null)|\btee\b|\bpatch\b|\bgit apply\b", command) else LOOK
 
 
 class BitWalkAgentHarness(nn.Module):
@@ -129,8 +130,8 @@ class BitWalkAgentHarness(nn.Module):
         return out.logits, out.past_key_values, int(where[-1]) + 1
 
     @torch.no_grad()
-    def generate(self, messages: list[dict], commands: list[str] = (), max_new: int = 256, tools: list[dict] | None = None) -> tuple[str, int]:
-        """Greedy reply and the length of the prompt in tokens."""
+    def generate(self, messages: list[dict], commands: list[str] = (), max_new: int = 256, tools: list[dict] | None = None) -> tuple[str, int, bool]:
+        """Greedy reply, the length of the prompt in tokens, and whether the reply was cut off at ``max_new``."""
         ids, made = self.prompt(messages, tools), []
         logits, cache, position = self(ids, self.pack(commands), head=self.head(messages))
         for _ in range(max_new):
@@ -142,14 +143,14 @@ class BitWalkAgentHarness(nn.Module):
             position += 1
         if not self.compress:
             self.memo = torch.cat([ids, ids.new_tensor([made])], 1)[:, : cache.get_seq_length()], cache
-        return self.tokenizer.decode(made, skip_special_tokens=True), ids.shape[1]
+        return self.tokenizer.decode(made, skip_special_tokens=True), ids.shape[1], made[-1] != self.tokenizer.eos_token_id
 
     def run(self, task: str, repo: Path, turns: int = 8) -> dict:
         """Works on ``repo`` until the model submits or the turns run out."""
         self.memo = None  # the weights may have changed since the last run
         messages, commands, longest = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": task}], [], 0
         for _ in range(turns):
-            reply, length = self.generate(messages, commands)
+            reply, length, _ = self.generate(messages, commands)
             longest = max(longest, length)
             command = command_of(reply)
             messages.append({"role": "assistant", "content": reply})

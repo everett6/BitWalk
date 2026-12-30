@@ -2,7 +2,8 @@ import pytest
 import torch
 
 from bitwalk.bridge import symmetric_kl
-from bitwalk.steps import STEPS, boxed, normalise, split_lines, split_steps
+from bitwalk.steps import STEPS, normalise, split_lines, split_steps
+from bitwalk.verifiers import boxed
 
 
 def test_split_keeps_all_text_and_fits_a_walk():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from collections.abc import Callable
 from functools import partial
@@ -23,15 +24,22 @@ def out_path(out: str) -> Path:
     return dest
 
 
+def replace(path: Path, write: Callable[[Path], object]) -> None:
+    """``write(file)``, then moves the file to ``path`` in one step, so that a run killed while writing leaves the old one whole."""
+    new = Path(f"{path}.new")
+    write(new)
+    os.replace(new, path)
+
+
 def save(dest: Path, record: dict, text: str | None = None) -> None:
     """Writes ``dest``.json and .md. Without ``text`` the run is unfinished: only .partial.json, older results stay."""
     # Not with_suffix, which would turn both x_0.5 and x_0.6 into x_0.
     partial = Path(f"{dest}.partial.json")
     if text is None:
-        partial.write_text(json.dumps(record, indent=2))
+        replace(partial, lambda p: p.write_text(json.dumps(record, indent=2)))
         return
-    Path(f"{dest}.json").write_text(json.dumps(record, indent=2))
-    Path(f"{dest}.md").write_text(text)
+    replace(Path(f"{dest}.json"), lambda p: p.write_text(json.dumps(record, indent=2)))
+    replace(Path(f"{dest}.md"), lambda p: p.write_text(text))
     partial.unlink(missing_ok=True)
 
 
@@ -112,10 +120,14 @@ def fit(
     """AdamW + one-cycle training. ``loss_fn(i)`` returns the loss of micro-batch ``i``.
 
     If any group has a "warmup", each group rises in a straight line over its own number of steps (5% by default), then
-    falls along a cosine.
+    falls along a cosine. Groups with the same "clip" name are clipped together, those without one form a group of their own.
     """
     own = [g.get("warmup", 0.05 * steps) for g in groups] if any("warmup" in g for g in groups) else None
-    groups = [{k: v for k, v in g.items() if k != "warmup"} for g in groups]
+    clips: dict = {}
+    for g in groups:
+        g["params"] = list(g["params"])
+        clips.setdefault(g.get("clip"), []).extend(g["params"])
+    groups = [{k: v for k, v in g.items() if k not in ("warmup", "clip")} for g in groups]
     optimizer = torch.optim.AdamW(groups, weight_decay=0.0)
     # A warm-up of exactly one step makes PyTorch divide by zero, which 5% of 20 steps would be.
     if own is None:
@@ -124,14 +136,14 @@ def fit(
         )
     else:
         schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, [partial(warm_cosine, warmup=w, steps=steps) for w in own])
-    params = [p for g in groups for p in g["params"]]
     log, begin, recent = [], time.time(), []
     for step in range(1, steps + 1):
         for micro in range(accumulate):
             loss = loss_fn((step - 1) * accumulate + micro) / accumulate
             loss.backward()
             recent.append(loss.detach() * accumulate)
-        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        for params in clips.values():
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
         optimizer.step()
         schedule.step()
         optimizer.zero_grad(set_to_none=True)

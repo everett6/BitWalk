@@ -66,12 +66,8 @@ class RoPEBitWalkCodec(nn.Module):
         self.register_buffer("atoms", atoms.flatten(2).float())  # (T, 4, d): R_t u_c
 
     def pack_int64(self, symbols: Tensor) -> Tensor:
-        """(..., T) symbols in 0..3 -> (...) int64. Uses OR, so step 31 may set the sign bit safely."""
-        parts = symbols.to(torch.int64) << self.shifts
-        out = torch.zeros_like(parts[..., 0])
-        for t in range(self.steps):
-            out = torch.bitwise_or(out, parts[..., t])
-        return out
+        """(..., T) symbols in 0..3 -> (...) int64. Every step has its own bits, so the sum is the OR, also for the sign bit."""
+        return (symbols.to(torch.int64) << self.shifts).sum(-1)
 
     def unpack_int64(self, paths: Tensor) -> Tensor:
         """(...) int64 -> (..., T) symbols. Masking after the shift discards sign extension."""

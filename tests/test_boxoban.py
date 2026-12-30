@@ -1,7 +1,8 @@
+import pytest
 import torch
 
-from bitwalk import LatentBitWalkGRUProposer, RoPEBitWalkCodec
-from bitwalk.boxoban import parse, play, search
+from bitwalk import LatentBitWalkGRUProposer, RoPEBitWalkCodec, triton_kernels
+from bitwalk.boxoban import Levels, parse, play, search
 
 ROWS = ["#" * 10, "#@$.     #", "#  #######", "#  $.#####", "#  $.#####", "#  $.#####"] + ["#" * 10] * 4
 UP, DOWN, LEFT, RIGHT = range(4)
@@ -43,3 +44,25 @@ def test_skipped_entries_do_not_count():
     full, short = torch.tensor([[1, 2, 0]]), torch.tensor([[1, 2, -1]])
     tail = policy(1, forced=full)[1] - policy(1, forced=short)[1]
     assert tail < 0
+
+
+def random_boards(b: int, n: int, steps: int = 32) -> tuple[Levels, torch.Tensor]:
+    """Walled boards with one or four boxes, half of the walks starting with a push."""
+    torch.manual_seed(0)
+    walls = torch.rand(b, 10, 10) < 0.15
+    walls[:, [0, -1]] = walls[:, :, [0, -1]] = True
+    walls = walls.flatten(1)
+    order = (torch.rand(b, 100) + 9 * walls).argsort(1)
+    boxes, goals = torch.zeros(b, 100, dtype=torch.bool), torch.zeros(b, 100, dtype=torch.bool)
+    for i in range(b):
+        k = 1 if i % 2 else 4
+        boxes[i, order[i, :k]] = goals[i, order[i, 3 : 3 + k]] = True
+    return Levels(walls, goals, boxes, order[:, 9]), torch.randint(4, (b, n, steps))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or triton_kernels.triton is None, reason="needs CUDA and Triton")
+def test_the_kernel_plays_exactly_like_pytorch():
+    levels, walks = random_boards(64, 301)
+    want, got = play(levels, walks), play(levels.to("cuda"), walks.cuda())
+    assert (want[0] < 999).any() and (want[0] == 999).any()
+    assert all(torch.equal(w, g.cpu()) for w, g in zip(want, got))

@@ -11,6 +11,16 @@ from .codec import RoPEBitWalkCodec
 RULE_BINDING, STATE_UPDATE, DEPENDENCY, NO_EDGE = range(4)
 
 
+def heavy_hitters(attentions: tuple[Tensor, ...], mask: Tensor | None = None) -> Tensor:
+    """(B, L): how much attention each token gets from all later ones, a mean over layers and heads (H2O, arXiv 2306.14048).
+
+    H2O chooses for every head on its own; a node holds all heads of a token, so they vote together here.
+    ``mask`` (B, L) takes the vote from padding.
+    """
+    votes = sum(a.float().mean(1) for a in attentions) / len(attentions)  # (B, asking, asked)
+    return (votes if mask is None else votes * mask[..., None]).sum(1)
+
+
 class KVNodeGraph(nn.Module):
     """Reads text chunk by chunk and keeps only the ``k`` key-value pairs per chunk that a learned gate scores highest.
 
@@ -30,24 +40,34 @@ class KVNodeGraph(nn.Module):
         self.project = nn.Linear(d, torch.Size(self.shape).numel(), bias=False)
         nn.init.zeros_(self.project.weight)
 
-    def read(self, body: nn.Module, ids: Tensor, chunk: int = 512, soft: bool = False, at_random: bool = False, mask: Tensor | None = None, begin: int = 0) -> tuple[Tensor, Tensor | None]:
+    def read(self, body: nn.Module, ids: Tensor, chunk: int = 512, soft: bool = False, at_random: bool = False, mask: Tensor | None = None, begin: int = 0, by_attention: bool = False) -> tuple[Tensor, Tensor | None]:
         """(B, L) ids -> nodes (B, N, layers, 2, heads, head_dim) and, if ``soft``, their log weights (B, N).
 
         ``soft`` keeps every token but gives each chunk a total attention weight of ``k``, so the gate can learn from
         tokens it would drop. ``at_random`` is a control that ignores the gate. ``mask`` (B, L) is False
         for padding at the end of a chunk, which never becomes a node if the chunk has ``k`` real tokens. ``begin`` is
-        where ``ids`` start in the full text; pass it to add chunks to nodes that were read before.
+        where ``ids`` start in the full text; pass it to add chunks to nodes that were read before. ``by_attention`` scores
+        tokens by the attention they get instead of the gate, which needs no training; load the model with
+        ``attn_implementation="eager"`` for it, because the faster ones do not return attention.
         """
+        if by_attention and (soft or at_random):
+            raise ValueError("by_attention has no gate to train and is not random")
         nodes, weights = [], []
         for start in range(0, ids.shape[1], chunk):
             x = ids[:, start : start + chunk]
             position = torch.arange(begin + start, begin + start + x.shape[1], device=ids.device)[None]
-            out = body(input_ids=x, position_ids=position, use_cache=True)
+            out = body(input_ids=x, position_ids=position, use_cache=True, output_attentions=by_attention)
             kv = torch.stack([torch.stack([layer.keys, layer.values], 1) for layer in out.past_key_values.layers], 1)
             kv = kv.permute(0, 4, 1, 2, 3, 5)  # tokens first
-            score = self.gate(out.last_hidden_state.float()).squeeze(-1)
-            if mask is not None:
-                score = score.masked_fill(~mask[:, start : start + chunk], -torch.inf)
+            real = None if mask is None else mask[:, start : start + chunk]
+            if by_attention:
+                if not out.attentions or out.attentions[0] is None:
+                    raise ValueError('by_attention needs a model with attn_implementation="eager"')
+                score = heavy_hitters(out.attentions, real)
+            else:
+                score = self.gate(out.last_hidden_state.float()).squeeze(-1)
+            if real is not None:
+                score = score.masked_fill(~real, -torch.inf)
             if soft:
                 weight = (self.k * score.softmax(-1)).clamp(1e-6, 1).log()
                 weights.append(torch.cat([torch.zeros_like(weight[:, :1]), weight[:, 1:]], 1) if begin + start == 0 else weight)

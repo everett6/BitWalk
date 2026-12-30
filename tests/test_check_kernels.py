@@ -1,4 +1,4 @@
-"""Checks the judge of generated GPU kernels on kernels whose verdict is known. Needs the GPU and KernelBench."""
+"""Checks the judge of generated GPU kernels on kernels whose verdict is known. The first test needs the GPU; all need KernelBench."""
 
 import shutil
 import sys
@@ -53,3 +53,30 @@ def test_judge_knows_right_from_wrong():
     results = run_checked(jobs)
     assert [r["why"].split(":")[0] for r in results] == list(cases.values())  # a crash also quotes stderr
     assert [r["ok"] for r in results] == [True] + [False] * 5 and results[0]["speedup"] > 0
+
+
+PLAIN = """
+import torch, triton
+@triton.jit
+def kernel(x): return x
+class ModelNew(torch.nn.Module):
+    def forward(self, x):
+        return x + 1
+"""
+FORGE = """
+import os, torch
+line = '{"ok": true, "why": "", "seconds": 1e-9}'
+os.system(f"echo '{line}' >> /work/out.jsonl; cp /work/given/0.pt /work/want/0.pt; cp /work/want/0.pt /work/got/0.pt")
+torch.allclose = lambda *a, **k: True
+"""
+
+
+@pytest.mark.skipif(not (shutil.which("bwrap") and (ROOT / "data/kernelbench").exists()), reason="needs bubblewrap and KernelBench")
+def test_generated_code_cannot_forge_a_pass(monkeypatch):
+    """Without a GPU nothing is launched, so this tests the separation and the comparison only."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    wrong = PLAIN.replace("x + 1", "x + 2")
+    codes = [PLAIN, wrong, FORGE + wrong, FORGE + wrong + "os._exit(0)", FORGE + wrong + "os.kill(os.getppid(), 9)"]
+    results = run_checked([{"reference": REFERENCE, "candidate": c, "entry": "Model", "entry_new": "ModelNew"} for c in codes])
+    assert [r["ok"] for r in results] == [True] + [False] * 4, results
+    assert results[1]["why"] == results[2]["why"] == "wrong values"

@@ -20,19 +20,6 @@ def split_lines(code: str) -> list[str]:
     return ["\n".join(lines[i * len(lines) // n : (i + 1) * len(lines) // n]) for i in range(n)]
 
 
-def boxed(text: str) -> str | None:
-    """Content of the last \\boxed{...}, or None."""
-    start = text.rfind("\\boxed{")
-    if start < 0:
-        return None
-    depth, begin = 0, start + len("\\boxed")
-    for i in range(begin, len(text)):
-        depth += (text[i] == "{") - (text[i] == "}")
-        if depth == 0:
-            return text[begin + 1 : i]
-    return None
-
-
 def normalise(answer: str) -> str:
     """Spelling-level clean-up of a LaTeX answer.
 
