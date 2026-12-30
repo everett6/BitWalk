@@ -1,10 +1,12 @@
 """Predicts in int64 codes what an operation does, picks operations, and judges imagined results, on top of the thinking core.
 
-The idea is JEPA's (LeCun, 2022): predict the representation of what comes next, not its text. Unlike a full JEPA the encoder
-is not trained here. Its codes of the real next states are the targets, so the representation cannot collapse.
+Inspired by JEPA (LeCun, 2022): predict the representation of what comes next, not its text. It is not one, because the encoder is
+not trained here. Its codes of the real next states are the targets, so the representation cannot collapse.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 import torch
 import torch.nn.functional as F
@@ -34,12 +36,16 @@ class BitWalkWorldModel(nn.Module):
         self.bus = LatentSwarmOrchestrator(2, size, size)
         self.choose = nn.Sequential(nn.Linear(2 * size, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, kinds * 21))
         self.value = LatentValueHead(2 * size, hidden)
+        self.left = nn.Embedding(8, size)  # steps left, this one included
         self.to(embedding.device)
         if numbers > 100:
             raise ValueError("numbers have two digits")
 
     def message(self, state: Tensor, goal: Tensor | None) -> Tensor:
-        """What the agent with the state hears from the one with the goal, (n, R * d_code). Without a goal the other is silent."""
+        """What the agent with the state hears from the one with the goal, (n, R * d_code). Without a goal the other is silent.
+
+        It does not depend on the state, so it stays good for imagined ones.
+        """
         states = torch.stack([state, state if goal is None else goal], 1).flatten(2)
         active = torch.tensor([True, goal is not None], device=state.device).expand(len(state), 2)
         return self.bus(self.louder(states), active)["incoming"][:, 0]
@@ -56,26 +62,62 @@ class BitWalkWorldModel(nn.Module):
         operation = torch.stack([self.kind(kind), self.digits(number // 10), self.digits(10 + number % 10)], 1)
         return self.core.step(v, operation, None)
 
-    def propose(self, v: Tensor, message: Tensor) -> Tensor:
-        """Log-probabilities (n, kinds, numbers); the digits depend on the kind."""
-        out = self.choose(torch.cat([self.louder(v.flatten(1)), message], -1)).float().unflatten(-1, (-1, 21))
+    def told(self, v: Tensor, message: Tensor, left: Tensor) -> Tensor:
+        return torch.cat([self.louder(v.flatten(1)), message + self.left(left)], -1)
+
+    def propose(self, v: Tensor, message: Tensor, left: Tensor) -> Tensor:
+        """Log-probabilities (n, kinds, numbers) with ``left`` (n,) steps to go; the digits depend on the kind."""
+        out = self.choose(self.told(v, message, left)).float().unflatten(-1, (-1, 21))
         ones, tens = out[..., 11:].log_softmax(-1), out[..., 1:11].log_softmax(-1)
         number = (tens[..., :, None] + ones[..., None, :]).flatten(-2)[..., : self.allowed.shape[1]]
         scores = (out[..., :1].log_softmax(-2) + number).masked_fill(~self.allowed, -torch.inf)
         return scores.flatten(1).log_softmax(-1).view_as(scores)
 
-    def candidates(self, v: Tensor, message: Tensor, width: int) -> tuple[Tensor, Tensor]:
+    def candidates(self, v: Tensor, message: Tensor, left: Tensor, width: int) -> tuple[Tensor, Tensor]:
         """Kinds and numbers (n, width), the most likely first."""
-        best = self.propose(v, message).flatten(1).topk(width).indices
+        best = self.propose(v, message, left).flatten(1).topk(width).indices
         return best // self.allowed.shape[1], best % self.allowed.shape[1]
 
-    def promising(self, v: Tensor, message: Tensor) -> Tensor:
-        """(n,): a logit that the goal can still be reached from this state."""
-        return self.value(torch.cat([self.louder(v.flatten(1)), message], -1).float())
+    def promising(self, v: Tensor, message: Tensor, left: Tensor) -> Tensor:
+        """(n,): a logit that the goal can be reached from this state in the steps after this one; ``left`` as before the step."""
+        return self.value(self.told(v, message, left).float())
 
-    def loss(self, states: list[State], kinds: Tensor, numbers: Tensor, steps: Tensor, goal: Tensor | None = None,
-             teacher: float = 0.5, blind: bool = False, width: int = 4) -> dict[str, Tensor]:  # fmt: skip
+    def plan(self, v: Tensor, message: Tensor, left: Tensor, depth: Tensor, width: int = 4) -> tuple[Tensor, Tensor, State]:
+        """Beam search in imagined states: the first operation (kinds, numbers) of the best sequence, and the state it should give.
+
+        Task i looks ``depth[i]`` steps ahead, at most ``left[i]``. A sequence's score is the chance that all its states are
+        promising, so one bad state on the way cannot be made up for later. Depth 1 judges each next state alone.
+        """
+        n, row = len(v), torch.arange(len(v), device=v.device)
+        kinds, numbers = self.candidates(v, message, left, width)
+        first = beam = State(*(x.unflatten(0, (n, width)) for x in self.predict(v.repeat_interleave(width, 0), kinds.flatten(), numbers.flatten())))
+
+        def judge(s: State, k: int) -> Tensor:
+            paths = s.v.shape[1]
+            told = message.repeat_interleave(paths, 0), (left - k).clamp(min=1).repeat_interleave(paths)
+            return F.logsigmoid(self.promising(s.v.flatten(0, 1), *told)).view(n, paths)
+
+        score, origin = judge(beam, 0), torch.arange(width, device=v.device).expand(n, width)
+        for k in range(1, int(depth.max())):
+            some = (left - k).clamp(min=1).repeat_interleave(width)
+            a, b = self.candidates(beam.v.flatten(0, 1), message.repeat_interleave(width, 0), some, width)
+            made = self.predict(beam.v.flatten(0, 1).repeat_interleave(width, 0), a.flatten(), b.flatten())
+            made = State(*(x.unflatten(0, (n, width * width)) for x in made))
+            total = score.repeat_interleave(width, 1) + judge(made, k)
+            total, keep = total.topk(width, -1)
+            on = depth > k
+            state = State(*(torch.where(on.view(-1, *[1] * (x.ndim - 1)), x[row[:, None], keep], y) for x, y in zip(made, beam)))
+            origin, score, beam = torch.where(on[:, None], origin.gather(1, keep // width), origin), torch.where(on[:, None], total, score), state
+        best = origin[row, score.argmax(1)]
+        return kinds[row, best], numbers[row, best], State(*(x[row, best] for x in first))
+
+    def loss(self, states: list[State], kinds: Tensor, numbers: Tensor, steps: Tensor, budget: Tensor,
+             run: Callable[[int, Tensor, Tensor], tuple[State, Tensor, Tensor]], goal: Tensor | None = None, teacher: float = 0.5, blind: bool = False, width: int = 4) -> dict[str, Tensor]:  # fmt: skip
         """``states`` are the codec's own, start first; task i has ``steps[i]`` of the operations (n, K); the rest may be any allowed ones.
+        ``run(k, kinds, numbers)`` really does another operation at step k: the codec's state of each result, whether there is one to
+        learn from (n,), and whether the goal can still be reached in time (n,). That, not being the written operation, is what
+        the value head learns. The predictor learns from these results too: trained on written operations only, it was wrong
+        about most others, and those are what it has to imagine.
 
         With probability ``teacher`` a task goes on from the codec's state instead of the predicted one.
         """
@@ -84,23 +126,22 @@ class BitWalkWorldModel(nn.Module):
         for k, right in enumerate(states[1:]):
             on = (k < steps).float()
             mean = lambda x: (x * on).sum() / on.sum().clamp(min=1)  # noqa: B023, E731
-            now, kind, number = states[k].v.detach(), kinds[:, k], numbers[:, k]
+            now, kind, number, left = states[k].v.detach(), kinds[:, k], numbers[:, k], (budget - k).clamp(min=1)
             after = self.predict(v, None if blind else kind, number)
             parts["predict"].append(mean(self.core.apart(after, right).mean((1, 2))))
             message = self.message(now, goal)
-            scores = self.propose(now, message)
+            scores = self.propose(now, message, left)
             parts["propose"].append(mean(-scores[row, kind, number]))
             # The value head learns on what it will judge: the imagined result of any of the ``width`` likeliest operations. Drawn by
             # their probability, a confident proposer hardly ever showed it a wrong one, and it called everything promising.
-            # shortcut: only the written operation counts as right, though another order can also reach the goal. If the value
-            # head turns out weak on lists, search for other solutions.
             with torch.no_grad():
                 pick = torch.randint(width, (len(v),), device=v.device)
-                other = [x[row, pick] for x in self.candidates(now, message, width)]
-                made = self.predict(now, *((None,) if blind else other)).v
-                truth = ((other[0] == kind) & (other[1] == number)).float()
-            for seen, label in ((made, truth), (right.v.detach(), torch.ones_like(truth))):
-                parts["value"].append(mean(F.binary_cross_entropy_with_logits(self.promising(seen, message), label, reduction="none")))
+                other = [x[row, pick] for x in self.candidates(now, message, left, width)]
+                real, known, truth = run(k, *other)
+            made = self.predict(now, *((None,) if blind else other))
+            parts["predict"].append(mean(self.core.apart(made, real).mean((1, 2)) * known))
+            for seen, label in ((made.v.detach(), truth.to(now)), (right.v.detach(), torch.ones_like(now[:, 0, 0, 0]))):
+                parts["value"].append(mean(F.binary_cross_entropy_with_logits(self.promising(seen, message, left), label, reduction="none")))
             swap = torch.rand(len(v), 1, 1, 1, device=v.device) < teacher
             v = torch.where(swap, right.v.detach(), after.v)
         return {name: torch.stack(x).mean() for name, x in parts.items()}

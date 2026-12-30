@@ -1,7 +1,7 @@
 """Does it help to imagine a step in int64 codes before running it?
 
-Per step the model proposes operations, predicts the code of each result, runs only the most promising one, and compares the
-prediction with the codec's code of the real result. It always goes on from the real result. The worlds and their exact
+Per step the model proposes operations, predicts the code of each result, or of whole sequences, runs only the most promising
+operation, and compares the prediction with the codec's code of the real result. It always goes on from the real result. The worlds and their exact
 executors are in worlds.py. The codec is frozen; this script starts only if check_semantic_codec.py let it pass.
 """
 
@@ -26,7 +26,7 @@ from bench_semantic_codec import BF16, MATHS, Arm, Bench, share  # noqa: E402
 from common import encode as tokens  # noqa: E402
 from common import finished_arms, fit, keep_weights, out_path, param_count, save  # noqa: E402
 from textplans import versus  # noqa: E402
-from worlds import COLUMNS, WORLDS, Task, draw_task, tasks  # noqa: E402
+from worlds import COLUMNS, WORLDS, Task, draw_task, reserve, tasks  # noqa: E402
 
 from bitwalk.fsq_language import bit_usage_loss  # noqa: E402
 from bitwalk.semantic_codec import SemanticCodec  # noqa: E402
@@ -44,7 +44,7 @@ class Core(NamedTuple):
 
 
 CORES = {"int64": Core(), "predictor without the operation": Core(blind=True), "no message": Core(talk=False), "free vectors": Core(snap=False)}
-MODES = {"alone": "most likely operation, nothing imagined", "imagine": "most promising of 4 imagined results", "run all": "most promising of 4 real results"}
+MODES = {"alone": "most likely operation, nothing imagined", "imagine": "most promising of 4 imagined results", "plan": "best of imagined sequences of up to 3 steps", "run all": "most promising of 4 real results"}
 
 
 def cores(world: str) -> list[str]:
@@ -63,20 +63,28 @@ def goals(world, rows: list[Task], encode: Encode, talk: bool) -> Tensor | None:
 
 
 def train(name: str, world, encode: Encode, model: BitWalkWorldModel, core: Core, steps: int, batch: int, seed: int,
-          fixed: list[Task] | None = None) -> list[dict]:  # fmt: skip
-    """``fixed`` tasks are learned by heart, to see whether the model can learn at all."""
+          reserved: frozenset = frozenset(), fixed: list[Task] | None = None) -> list[dict]:  # fmt: skip
+    """No training task touches a ``reserved`` state. ``fixed`` tasks are learned by heart, to see whether the model can learn at all."""
     rng, device = random.Random(f"world {seed}"), model.allowed.device  # every core of a seed sees the same tasks
 
     def loss(_: int) -> Tensor:
-        rows = fixed or [draw_task(world, rng, "train") for _ in range(batch)]
+        rows = fixed or [draw_task(world, rng, "train", reserved) for _ in range(batch)]
         longest = max(len(t.operations) for t in rows)
         # Short tasks are filled up with copies of their end, which the loss leaves out.
         states = [encode([world.text(t.states[min(k, len(t.operations))]) for t in rows]) for k in range(longest + 1)]
         padded = [[t.operations[min(k, len(t.operations) - 1)] for k in range(longest)] for t in rows]
         kinds = torch.tensor([[world.kinds.index(k) for k, _ in ops] for ops in padded], device=device)
         numbers = torch.tensor([[n for _, n in ops] for ops in padded], device=device)
-        length = torch.tensor([len(t.operations) for t in rows], device=device)
-        return sum(model.loss(states, kinds, numbers, length, goals(world, rows, encode, core.talk), blind=core.blind).values())
+        length, budget = (torch.tensor(x, device=device) for x in ([len(t.operations) for t in rows], [t.budget for t in rows]))
+
+        def run(k: int, a: Tensor, b: Tensor) -> tuple[State, Tensor, Tensor]:
+            made = [world.after(t.states[k], (world.kinds[i], n)) if k < len(t.operations) else None for t, i, n in zip(rows, a.tolist(), b.tolist())]
+            good = [m is not None and world.reachable(t, m, t.budget - k - 1) for t, m in zip(rows, made)]
+            known = [m is not None and not world.hidden(m, reserved) for m in made]
+            real = encode([world.text(m if ok else t.states[0]) for t, m, ok in zip(rows, made, known)])
+            return real, torch.tensor(known, device=device), torch.tensor(good, device=device)
+
+        return sum(model.loss(states, kinds, numbers, length, budget, run, goals(world, rows, encode, core.talk), blind=core.blind).values())
 
     model.train()
     return fit(name, loss, [{"params": list(model.parameters()), "lr": 4e-4, "warmup": 200, "clip": "model"}], steps)
@@ -84,27 +92,33 @@ def train(name: str, world, encode: Encode, model: BitWalkWorldModel, core: Core
 
 @torch.no_grad()
 def play(world, encode: Encode, model, rows: list[Task], mode: str, core: Core = CORES["int64"], width: int = 4) -> dict:
-    """Solves every task in at most as many steps as its written solution has. An operation that is not allowed ends it."""
+    """Solves every task within its budget. An operation that is not allowed ends it."""
     now, solved, runs, wrong, steps = [t.states[0] for t in rows], [False] * len(rows), [0] * len(rows), 0, 0
     goal = goals(world, rows, encode, core.talk)
     active = list(range(len(rows)))
-    for k in range(max(len(t.operations) for t in rows)):
-        active = [i for i in active if not solved[i] and k < len(rows[i].operations)]
+    for k in range(max(t.budget for t in rows)):
+        active = [i for i in active if not solved[i] and k < rows[i].budget]
         if not active:
             break
         v = encode([world.text(now[i]) for i in active]).v
         message = model.message(v, None if goal is None else goal[active])
-        kinds, numbers = model.candidates(v, message, width)
+        left = torch.tensor([rows[i].budget - k for i in active], device=v.device)
+        if mode == "plan":
+            # As deep as the task can need: with the spare step a sequence would run on after the solution.
+            kinds, numbers, state = model.plan(v, message, left, (left - world.spare).clamp(1, 3), width)
+            kinds, numbers, imagined = kinds[:, None], numbers[:, None], [state]
+        else:
+            kinds, numbers = model.candidates(v, message, left, width)
+            imagined = [model.predict(v, None if core.blind else kinds[:, j], numbers[:, j]) for j in range(1 if mode == "alone" else width)]
         choices = [[(world.kinds[a], b) for a, b in zip(x, y)] for x, y in zip(kinds.tolist(), numbers.tolist())]
-        imagined = [model.predict(v, None if core.blind else kinds[:, j], numbers[:, j]) for j in range(1 if mode == "alone" else width)]
         if mode == "run all":
             made = [world.run([now[i] for i in active], [c[j] for c in choices]) for j in range(width)]
             # A choice that cannot be run is encoded as the old state and then ruled out.
             real = [encode([world.text(now[i] if m is None else m) for i, m in zip(active, row)]).v for row in made]
-            score = torch.stack([model.promising(r, message) for r in real], 1)
+            score = torch.stack([model.promising(r, message, left) for r in real], 1)
             score = score.masked_fill(torch.tensor([[m is None for m in row] for row in made], device=score.device).T, -torch.inf)
         else:
-            score = torch.stack([model.promising(s.v, message) for s in imagined], 1)
+            score = torch.stack([model.promising(s.v, message, left) for s in imagined], 1)
         best = score.argmax(1).tolist()
         after = [made[j][r] for r, j in enumerate(best)] if mode == "run all" else world.run([now[i] for i in active], [c[j] for c, j in zip(choices, best)])
         for i in active:
@@ -149,8 +163,8 @@ def written(world, text: str) -> list[tuple[str, int]] | None:
 
 def follow(world, rows: list[Task], plans: list) -> dict:
     now, runs = [t.states[0] for t in rows], [0] * len(rows)
-    for k in range(max(len(t.operations) for t in rows)):
-        on = [i for i, p in enumerate(plans) if p and k < len(p) and now[i] is not None and k < len(rows[i].operations) and not world.solved(rows[i], now[i])]
+    for k in range(max(t.budget for t in rows)):
+        on = [i for i, p in enumerate(plans) if p and k < len(p) and now[i] is not None and k < rows[i].budget and not world.solved(rows[i], now[i])]
         for i, state in zip(on, world.run([now[i] for i in on], [plans[i][k] for i in on])):
             now[i], runs[i] = state, runs[i] + 1
     return {"solved": [s is not None and world.solved(t, s) for t, s in zip(rows, now)], "runs": runs, "wrong": 0, "steps": 0}
@@ -202,7 +216,7 @@ class Setup(Bench):
 
         return read
 
-    def train_lists(self, steps: int, batch: int, balance: float) -> tuple[SemanticCodec, list[dict]]:
+    def train_lists(self, steps: int, batch: int, balance: float, reserved: frozenset) -> tuple[SemanticCodec, list[dict]]:
         """The codec of part 1 for texts such as [3, 5, 8]."""
         world, rng = WORLDS["lists"], random.Random("lists")
         self.use("lists")
@@ -210,7 +224,7 @@ class Setup(Bench):
         codec = self.fresh("lists")
 
         def loss(_: int) -> Tensor:
-            texts = [world.text(rng.choice(draw_task(world, rng, "train").states)) for _ in range(batch)]
+            texts = [world.text(rng.choice(draw_task(world, rng, "train", reserved).states)) for _ in range(batch)]
             state = self.look(codec, texts)
             with torch.autocast(**BF16):
                 soft = codec.decode(state.v[:, 0])
@@ -225,13 +239,13 @@ class Setup(Bench):
     def ask(self, world, rows: list[Task]) -> list[str]:
         return [world.text(t.states[0]) + (" to " + world.text(t.states[-1]) if world.goal_known else "") for t in rows]
 
-    def train_text(self, name: str, steps: int, batch: int) -> list[dict]:
+    def train_text(self, name: str, steps: int, batch: int, reserved: frozenset) -> list[dict]:
         world, rng = WORLDS[name], random.Random("world 0")
         self.use(f"{name} text")
         self.model.train()
 
         def loss(_: int) -> Tensor:
-            rows = [draw_task(world, rng, "train") for _ in range(batch)]
+            rows = [draw_task(world, rng, "train", reserved) for _ in range(batch)]
             tail, labels = self.tail(PLAN, ["; ".join(f"{k} {n}" for k, n in t.operations) for t in rows])
             b = self.prompt(self.ask(world, rows))
             return self.lab.read(b, b.mask, None, tail, labels) * len(labels) / (labels != -100).sum()
@@ -255,23 +269,25 @@ def report(record: dict) -> str:
                 steps = sum(by[c]["steps"] for c in COLUMNS)
                 wrong = f"{sum(by[c]['wrong'] for c in COLUMNS) / steps:.1%}" if steps and core != "free vectors" else ""
                 lines.append(f"| {core} | {seed} | {MODES.get(mode, mode)} | " + " | ".join(f"{share(by[c]['solved']):.1%}" for c in COLUMNS) + f" | {share(runs):.2f} | {wrong} |")
-        lines += ["", "Right state after n predicted steps, nothing executed (trained on 1-3):", "", "| Model | Seed | 1 | 2 | 3 | 4 | 5 |", "|---|---:|" + "---:|" * 5]
+        lines += ["", "Right state after n predicted steps, nothing executed (trained on up to 4):", "", "| Model | Seed | 1 | 2 | 3 | 4 | 5 | 6 |", "|---|---:|" + "---:|" * 6]
         for key, r in mine.items():
             if "imagine" in r:
-                every = {n: [x for c in ("new", "deep") for x in r["imagine"][c].get(str(n), r["imagine"][c].get(n, []))] for n in range(1, 6)}
+                every = {n: [x for c in ("new", "deep") for x in r["imagine"][c].get(str(n), r["imagine"][c].get(n, []))] for n in range(1, 7)}
                 lines.append("| " + key + " | " + " | ".join(f"{share(x):.1%}" if x else "" for x in every.values()) + " |")
         lines += ["", "Paired differences:", ""]
-        better = []
-        for seed in range(a["seeds"]):
-            r = mine.get(f"int64 | {seed}")
-            if r:
-                x, y = ([s for c in COLUMNS for s in r["play"][m][c]["solved"]] for m in ("imagine", "alone"))
-                lines.append(versus(f"Seed {seed}: imagined first", x, "most likely operation", y))
-                better.append(float(re.search(r"interval ([+-][\d.]+)%", lines[-1])[1]) > 0)
-        yes = len(better) >= 3 and all(better)
-        lines += ["", f"**Imagining first {'helps' if yes else 'is not shown to help'}**: the rule was an interval above zero in all of at least three seeds.", ""]
+        verdicts = []
+        for new, old, claim in (("imagine", "alone", "Imagining one step"), ("plan", "imagine", "Imagining several steps instead of one")):
+            better = []
+            for seed in range(a["seeds"]):
+                if r := mine.get(f"int64 | {seed}"):
+                    x, y = ([s for c in COLUMNS for s in r["play"][m][c]["solved"]] for m in (new, old))
+                    lines.append(versus(f"Seed {seed}: {MODES[new]}", x, MODES[old], y))
+                    better.append(float(re.search(r"interval ([+-][\d.]+)%", lines[-1])[1]) > 0)
+            verdicts.append(f"**{claim} {'helps' if len(better) >= 3 and all(better) else 'is not shown to help'}.**")
+        lines += ["", *verdicts, "The rule, fixed before the run, was an interval above zero in all of at least three seeds.", ""]
     lines += [f"{a['n_eval']} new tasks per column. A task counts only if the exact executor reached the goal. The predictor learns the frozen codec's codes of the next state, "
-              f"so this is JEPA-style prediction, not a full JEPA. Predictor and heads: {record['parameters'] / 1e6:.1f} million weights. {a['steps']} steps x {a['batch']} per model."]  # fmt: skip
+              f"so this is inspired by JEPA but is not one. The test equations have only {record['solutions']} different solutions, none of them in the predictor's training, "
+              f"so the intervals for equations are narrower than they should be; the codec did see other equations with these solutions. Predictor and heads: {record['parameters'] / 1e6:.1f} million weights. {a['steps']} steps x {a['batch']} per model."]  # fmt: skip
     return "\n".join(lines) + "\n"
 
 
@@ -298,6 +314,8 @@ def main() -> None:
     setup = Setup(args.model_id, gate["registers"])
     record = {"args": vars(args), "results": results, "train_log": logs, "parameters": 0}
     tests = {w: {c: tasks(WORLDS[w], c, args.n_eval) for c in COLUMNS} for w in WORLDS}
+    reserved = {w: reserve(WORLDS[w], [t for rows in by.values() for t in rows]) for w, by in tests.items()}
+    record["solutions"] = len(reserved["equations"])
 
     def finish(key: str, result: dict, begin: float) -> None:
         results[key] = result
@@ -307,7 +325,7 @@ def main() -> None:
 
     for name, world in WORLDS.items():
         if name == "lists" and not (folder / "lists.pt").exists():
-            codec, logs["lists codec"] = setup.train_lists(args.steps, 32, 0.02)
+            codec, logs["lists codec"] = setup.train_lists(args.steps, 32, 0.02, reserved[name])
             setup.use("lists")
             torch.save({"lora": setup.lora(), "codec": codec.state_dict()}, folder / "lists.pt")
         files = {"int64": folder / "lists.pt" if name == "lists" else ROOT / args.codecs / gate["file"], "free": ROOT / args.codecs / "arm3.pt"}
@@ -332,7 +350,7 @@ def main() -> None:
                 torch.manual_seed(seed)
                 model = BitWalkWorldModel(setup.lab.embed.weight, allowed(world).cuda(), setup.arms[arm].registers, snap=core.snap)
                 record["parameters"] = param_count(p for n, p in model.named_parameters() if not n.startswith(("core.encode", "core.decode")))
-                logs[key] = train(key, world, encode, model, core, args.steps, args.batch, seed)
+                logs[key] = train(key, world, encode, model, core, args.steps, args.batch, seed, reserved[name])
                 torch.save(model.state_dict(), folder / f"{key.replace(' | ', '_').replace(' ', '_')}.pt")
                 model.eval()
                 modes = MODES if core_name == "int64" else ("alone", "imagine")
@@ -341,7 +359,7 @@ def main() -> None:
                 finish(key, result, begin)
         key, begin = f"{name} | LLM writes the operations | 0", time.time()
         if key not in results:
-            logs[key] = setup.train_text(name, args.steps, 32)
+            logs[key] = setup.train_text(name, args.steps, 32, reserved[name])
             write = lambda rows: [written(world, x) for i in range(0, len(rows), 128) for x in setup.write(PLAN, None, setup.ask(world, rows[i : i + 128]))]  # noqa: B023, E731
             finish(key, {"play": {"as text": {c: follow(world, rows, write(rows)) for c, rows in tests[name].items()}}}, begin)
     text = report(record)

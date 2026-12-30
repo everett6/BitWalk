@@ -127,15 +127,39 @@ only if the semantic codec passes its checks.
 | Recurrent transformer: the same layers at every step | `BitWalkThinkingCore.step` | from version 1 |
 | Prediction: the code of the next state, given an operation | `BitWalkWorldModel.predict` | new, untrained |
 | Thought generation: which operation comes next | `BitWalkWorldModel.propose` | new, untrained |
-| Execution: exact equation steps; list operations in sandboxed Python and as tensors on the GPU | `scripts/worlds.py` | new, tested |
+| Execution: the same done to both sides of an equation, expanding, factoring; list operations in sandboxed Python and as tensors on the GPU | `scripts/worlds.py` | new, tested |
 | Agents: one sees the state, the other the goal | `LatentSwarmOrchestrator` | from version 1, first used here |
-| Checks: SymPy for equations; both executors must agree on lists | `scripts/worlds.py` | new, tested |
+| Checks: SymPy tests the solution in the first equation, whatever the way to it; both executors must agree on lists | `scripts/worlds.py` | new, tested |
 
 Per step the model proposes 4 operations, predicts the code of each result, runs only the most promising one, and compares the
-prediction with the code of the real result. It always goes on from the real result.
+prediction with the code of the real result. It always goes on from the real result. That looks one step ahead. A second way is real
+planning: a beam search over imagined sequences of up to 3 steps, of which only the first operation is run.
 
-The prediction follows the idea of JEPA: predict the representation of what comes next, not its text. It is not a full JEPA,
-because the encoder is not trained along; the frozen codec supplies the targets.
+What "promising" means is exact: can the goal still be reached in the steps that are left? A search answers that for lists. For
+equations the number of operations left is the answer, and a test compares it with a full search. It does not matter whether the
+operation is the one in the written solution.
+
+Training and test never share a state. Equations are split by their solution, because every step keeps it. For lists, every state on
+the way of every test task is reserved. Two limits: the equations have only 30 possible solutions, 9 of them for the test, and the
+semantic codec did see other equations with those 9.
+
+The prediction is inspired by JEPA: predict the representation of what comes next, not its text. It is not a JEPA, because the
+encoder is not trained along; the frozen codec supplies the targets.
+
+**First signs, on practice tasks learned by heart** (8 tasks, tiny model, random codes in place of the codec; solved tasks for three
+seeds). They show that the parts can learn, not that they generalise:
+
+| Version | Likeliest operation | Imagining one step | Imagining several steps |
+|---|---|---|---|
+| First, equations, one seed | 8 | 1 | - |
+| Judge also shown wrong operations, equations, one seed | 8 | 7 | - |
+| Several valid steps, exact judge, equations | 8, 8, 8 | 5, 2, 3 | 6, 2, 3 |
+| The same, lists | 8, 8, 8 | 8, 7, 6 | 8, 8, 6 |
+| Predictor also trained on other operations, 400 steps instead of 250, equations | 8, 8, 8 | 5, 7, 8 | 6, 7, 6 |
+| The same, lists | 8, 8, 8 | 8, 8, 8 | 8, 8, 8 |
+
+**So far imagining has never beaten the likeliest operation**, and on equations it was worse. Tasks learned by heart leave no room to
+be better than 8 of 8; only the test on new tasks can answer the question.
 
 ### Keeping the tests honest
 
