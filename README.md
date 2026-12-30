@@ -734,6 +734,14 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results, also the chart at the top; new runs appear by themselves
 ```
 
+## Not shown yet
+
+`LatentSwarmOrchestrator` is the token-free communication primitive for an OpenCode-backed worker swarm. Give it a
+`(batch, workers, hidden_size)` tensor of worker hidden states; it returns each worker a latent context built only from
+the other active workers. Its interface accepts no text, tokenizer, or token IDs. The existing
+`bitwalk.server` OpenAI-compatible endpoint is still a single-agent chat backend: this primitive is not yet wired to
+OpenCode's native subagent lifecycle, and native OpenCode agents should not be assumed to use the latent bus.
+
 ## Limits
 
 - **Small models.** Nearly everything uses a 0.5B model; one benchmark uses a 1.5B model.

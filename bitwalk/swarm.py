@@ -72,6 +72,44 @@ class SwarmRoPECodec(nn.Module):
         return self.sub.decode(bus.unflatten(-1, (self.workers, -1)))
 
 
+class LatentSwarmOrchestrator(nn.Module):
+    """Exchange continuous hidden states between workers without serializing messages as text or token IDs."""
+
+    def __init__(self, workers: int, d_agent: int, d_bus: int):
+        super().__init__()
+        if workers < 2:
+            raise ValueError("workers must be at least 2")
+        if d_agent < 1 or d_bus < 1 or d_bus % workers:
+            raise ValueError("d_bus must be positive and divisible by workers; d_agent must be positive")
+        self.workers, self.d_agent, self.d_bus = workers, d_agent, d_bus
+        lane = d_bus // workers
+        self.to_lane = nn.Linear(d_agent, lane, bias=False)
+        self.from_bus = nn.Linear(d_bus, d_agent, bias=False)
+
+    def forward(self, states: Tensor, active: Tensor | None = None) -> dict[str, Tensor]:
+        """Exchange ``(batch, workers, d_agent)`` states and return latent-only per-worker contexts.
+
+        Each worker receives a projection of every *other* active worker, laid out in disjoint bus lanes.
+        No tokenizer, vocabulary IDs, or text representation is involved in this interface.
+        """
+        if states.ndim != 3 or states.shape[1:] != (self.workers, self.d_agent):
+            raise ValueError(f"states must have shape (batch, {self.workers}, {self.d_agent})")
+        if not states.is_floating_point():
+            raise ValueError("states must contain floating-point latent vectors, not token IDs")
+        if active is None:
+            active = torch.ones(states.shape[:2], dtype=torch.bool, device=states.device)
+        elif active.shape != states.shape[:2] or active.dtype != torch.bool or active.device != states.device:
+            raise ValueError("active must be a bool tensor with shape (batch, workers) on the states device")
+
+        projected = self.to_lane(states) * active.unsqueeze(-1)
+        lane_ids = torch.arange(self.workers, device=states.device)
+        lanes = torch.nn.functional.one_hot(lane_ids, self.workers).to(projected.dtype)
+        parts = (projected.unsqueeze(2) * lanes[None, :, :, None]).flatten(2)
+        bus = parts.sum(1)
+        incoming = self.from_bus(bus[:, None, :] - parts)
+        return {"bus": bus, "parts": parts, "incoming": incoming, "active": active}
+
+
 class LatentAgentSwarm(nn.Module):
     """Workers share a summed latent bus plus LLM slots that carry exact symbol IDs."""
 

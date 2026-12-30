@@ -10,6 +10,7 @@ from bitwalk import (
     ArtificialEngramModule,
     BitWalkSoftTokenBridge,
     LatentAgentSwarm,
+    LatentSwarmOrchestrator,
     LatentBitWalkGRUProposer,
     RecurrentBitWalkHyperContext,
     ReplayGoals,
@@ -266,6 +267,36 @@ def test_swarm_gate_and_leave_one_out_rewards():
     grader = SubtractiveMatrixGrader(out["parts"][0, :1])
     rewards = swarm.marginal_rewards(out["parts"], grader)
     assert rewards[0].tolist() == pytest.approx([1.0, 0.0], abs=1e-5)
+
+
+def test_latent_orchestrator_exchanges_only_other_workers_states():
+    torch.manual_seed(7)
+    orchestrator = LatentSwarmOrchestrator(workers=3, d_agent=8, d_bus=24).to(DEVICE)
+    states = torch.randn(2, 3, 8, device=DEVICE)
+    before = orchestrator(states)
+
+    changed = states.clone()
+    changed[:, 0] += 2
+    after = orchestrator(changed)
+    assert torch.allclose(before["incoming"][:, 0], after["incoming"][:, 0])
+    assert not torch.allclose(before["incoming"][:, 1], after["incoming"][:, 1])
+    assert before["bus"].shape == (2, 24) and before["incoming"].shape == (2, 3, 8)
+    assert torch.equal(before["parts"][:, 0, 8:16], torch.zeros_like(before["parts"][:, 0, 8:16]))
+
+    active = torch.tensor([[False, True, True], [True, True, False]], device=DEVICE)
+    masked = orchestrator(states, active)
+    assert torch.equal(masked["parts"][~active], torch.zeros_like(masked["parts"][~active]))
+    assert torch.equal(masked["active"], active)
+
+
+def test_latent_orchestrator_rejects_wrong_shapes_and_masks():
+    orchestrator = LatentSwarmOrchestrator(workers=2, d_agent=8, d_bus=16)
+    with pytest.raises(ValueError, match="states must have shape"):
+        orchestrator(torch.randn(1, 2, 7))
+    with pytest.raises(ValueError, match="floating-point latent vectors"):
+        orchestrator(torch.ones(1, 2, 8, dtype=torch.long))
+    with pytest.raises(ValueError, match="active must be a bool tensor"):
+        orchestrator(torch.randn(1, 2, 8), torch.ones(1, 2))
 
 
 # bridge and RL

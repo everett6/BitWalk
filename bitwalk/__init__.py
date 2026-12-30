@@ -11,7 +11,7 @@ from .latent_tree import BitWalkTreeReasoner, LatentValueHead, ThoughtQuantizerH
 from .rubric_planner import RubricCritic
 from .rl import LatentBitWalkGRUProposer, ReplayGoals, evolve, grpo_rl_step
 from .stacked_25d import Stacked25DReasoner
-from .swarm import LatentAgentSwarm, SubtractiveMatrixGrader, SwarmRoPECodec
+from .swarm import LatentAgentSwarm, LatentSwarmOrchestrator, SubtractiveMatrixGrader, SwarmRoPECodec
 from .thinking_core import BitWalkThinkingCore
 from .unified_engine import HybridTokenLatentRunner, SketchBridgeArchitect
 
@@ -26,6 +26,7 @@ __all__ = [
     "KVNodeGraph",
     "LatentAgentSwarm",
     "LatentBitWalkGRUProposer",
+    "LatentSwarmOrchestrator",
     "LatentValueHead",
     "LearnedBitWalkFSQ",
     "RecurrentBitWalkHyperContext",
