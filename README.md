@@ -115,6 +115,28 @@ prompt -> frozen LLM (once) -> registers -> step -> step -> ... -> registers -> 
 every step looks facts up in the prompt. All steps share the same weights, and the core never learns which step it is on. The snap to
 `int64` after each step also removes small errors before the next one.
 
+### BitWalk 2.0 (this branch, not trained yet)
+
+BitWalk as the language of a larger system. The parts of version 1 stay as they are; version 2 adds a predictor, the choice of the
+next operation, and a loop that runs and checks every step. **There are no results yet, only code and CPU tests.** Training starts
+only if the semantic codec passes its checks.
+
+| Part | Code | Status |
+|---|---|---|
+| Language: text to `int64` codes and back | `SemanticCodec` | in training |
+| Recurrent transformer: the same layers at every step | `BitWalkThinkingCore.step` | from version 1 |
+| Prediction: the code of the next state, given an operation | `BitWalkWorldModel.predict` | new, untrained |
+| Thought generation: which operation comes next | `BitWalkWorldModel.propose` | new, untrained |
+| Execution: exact equation steps; list operations in sandboxed Python and as tensors on the GPU | `scripts/worlds.py` | new, tested |
+| Agents: one sees the state, the other the goal | `LatentSwarmOrchestrator` | from version 1, first used here |
+| Checks: SymPy for equations; both executors must agree on lists | `scripts/worlds.py` | new, tested |
+
+Per step the model proposes 4 operations, predicts the code of each result, runs only the most promising one, and compares the
+prediction with the code of the real result. It always goes on from the real result.
+
+The prediction follows the idea of JEPA: predict the representation of what comes next, not its text. It is not a full JEPA,
+because the encoder is not trained along; the frozen codec supplies the targets.
+
 ### Keeping the tests honest
 
 - **Swapped thoughts:** the model gets another problem's thoughts. If the score stays the same, it was ignoring them. This caught two
@@ -229,6 +251,8 @@ repositories only.
 | `bridge.py` | Turns a plan vector into a soft token, and trains a model to read it |
 | `fsq_language.py` | 64 learned bits per thought |
 | `thinking_core.py` | Small layers that think from `int64` to `int64`, as one path or a tree |
+| `semantic_codec.py` | English or maths to a few `int64` codes and back |
+| `world_model.py` | Predicts what an operation does to a state in codes, and picks operations (version 2) |
 | `triton_kernels.py` | Three fused GPU kernels: packing, encoding and the Sokoban rules, with a PyTorch fallback |
 | `latent_tree.py`, `stacked_25d.py` | Hidden thoughts inside the LLM: one path, a tree, or two planes |
 | `rl.py`, `unified_engine.py` | Search over packed plans, and plans longer than one `int64` |

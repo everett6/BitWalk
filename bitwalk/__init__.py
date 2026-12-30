@@ -15,6 +15,7 @@ from .stacked_25d import Stacked25DReasoner
 from .swarm import LatentAgentSwarm, LatentSwarmOrchestrator, SubtractiveMatrixGrader, SwarmRoPECodec
 from .thinking_core import BitWalkThinkingCore
 from .unified_engine import HybridTokenLatentRunner, SketchBridgeArchitect
+from .world_model import BitWalkWorldModel
 
 __all__ = [
     "CODEBOOKS",
@@ -23,6 +24,7 @@ __all__ = [
     "BitWalkSoftTokenBridge",
     "BitWalkThinkingCore",
     "BitWalkTreeReasoner",
+    "BitWalkWorldModel",
     "HybridTokenLatentRunner",
     "KVNodeGraph",
     "LatentAgentSwarm",
