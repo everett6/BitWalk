@@ -427,9 +427,10 @@ learned from training answers. "Fine-tuned" is the same model and data without B
 
 On kernels BitWalk is level with fine-tuning (+1.5 points, 95% interval -3.0 to +6.0). It beats a wrong plan by 4.5 points
 (0.5 to 8.5), but a plan taken from the answer key gives only 10.0%, so the plan itself is not shown to help. No arm solved a
-KernelBench task. The KernelBook modules come from code projects that are not in training, but projects copy from each other: of the 300
-candidates the 200 were taken from, 64 are at least 80% like a training module. The scores may partly be memory. The script now leaves such
-modules out, but these numbers are from before that change. BitWalk did not improve maths. In writing it beats the untrained model, but so does plain fine-tuning, and
+KernelBench task. The KernelBook modules come from code projects that are not in training, but projects copy from each other: 37 of the 200
+are at least 80% like a training module. Without them (`results/kernels_rescored.md`) the four scores are 1.2%, 11.0%, 11.7% and 8.0%, so the
+copies did not raise them, but the lead over a wrong plan is no longer clear (+3.7 points, -0.6 to +8.0). New runs leave such modules out.
+BitWalk did not improve maths. In writing it beats the untrained model, but so does plain fine-tuning, and
 a plan made for another prompt does as well (about even in direct comparisons). The gain is from training, not from the plan.
 The writing judge is a 4B model that picks the story matching the prompt 73.5% of the time.
 

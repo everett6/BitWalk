@@ -592,7 +592,7 @@ answers of the normal model reaches 13.6\%, against 10.2\% for eight BitWalk pla
 blind comparisons of stories, BitWalk beats the normal model 72.0\% of the time but plain fine-tuning only 45.2\% (95\% interval 39.5 to 50.8). Stories with the right
 plan win only 44.5\% against stories with another prompt's plan. The judge, a 4B model, picks the story that fits the prompt 73.5\% of the time.
 On held-out KernelBook modules BitWalk is 1.5 points ahead of plain fine-tuning (95\% interval $-3.0$ to $+6.0$), and the plan from the answer key is
-no better, so the plan is not shown to help. These modules come from projects outside the training set, but 64 of the 300 candidates they were drawn from are at least 80\% like a training module, so the scores may partly be memory. No arm solved any of 100 KernelBench~\cite{kernelbench} level-1 tasks.
+no better, so the plan is not shown to help. These modules come from projects outside the training set, but 37 of the 200 are at least 80\% like a training module. Without them BitWalk gets 11.7\%, plain fine-tuning 11.0\% and a wrong plan 8.0\%, so the copies did not raise the scores, but the lead over a wrong plan is no longer clear (95\% interval $-0.6$ to $+8.0$ points). No arm solved any of 100 KernelBench~\cite{kernelbench} level-1 tasks.
 
 \paragraph{Arcs chosen with a self-written rubric.} In a second writing test the four symbols are story moves: set an anchor, raise the tension, shift the view, and stop. The
 builder writes three criteria per prompt, a small critic trained on the builder's own grades scores 64 arcs of up to 16 moves, and arcs like known clich\'es lose
