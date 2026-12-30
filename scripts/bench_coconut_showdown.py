@@ -28,6 +28,7 @@ from common import Stages, encode, finished_arms, fit, load_lm, out_path, save, 
 
 from bitwalk import BitWalkSoftTokenBridge, LearnedBitWalkFSQ, RoPEBitWalkCodec, ThoughtQuantizerHead  # noqa: E402
 from bitwalk.fsq_language import RunningNorm, bit_usage_loss  # noqa: E402
+from bitwalk.verifiers import boxed  # noqa: E402
 
 TICKS = {"deduction": 4, "gsm8k": 6}
 NOTE = 16  # most tokens a thought is asked to repeat
@@ -127,6 +128,13 @@ def gsm8k(split: str, allow_download: bool) -> list[Problem]:
     return out
 
 
+def final_answer(text: str) -> str:
+    r"""What the last \boxed{} holds, without units: "18 \text{ hours}" is 18, but "\text{C}" stays C."""
+    held = (boxed(text) or "").split("=")[-1]
+    bare = re.sub(r"\\(?:text|mbox|mathrm)\s*\{[^{}]*\}|\\[!,; ]|[\\$%]|[^\W\d_]+", "", held).strip(" .")
+    return bare if re.search(r"\d", bare) else re.sub(r"\\text\s*|[{}]", "", held).strip()
+
+
 def same(made: str, truth: str) -> bool:
     try:
         return float(made.replace(",", "").strip(" .$")) == float(truth)
@@ -174,6 +182,8 @@ def main() -> None:
     parser.add_argument("--allow_download", action="store_true", help="fetch the model and GSM8K if they are not cached")
     parser.add_argument("--out", default="results/coconut_showdown_1_5b", help="output path without extension")
     args = parser.parse_args()
+    if args.n_eval % 32 == 1:
+        parser.error("--n_eval would leave one problem alone, with nobody to swap thoughts with")
     dest = out_path(args.out)
     arms = {"Base, direct answer": "direct", "Base + text chain of thought": "text", "Vanilla Coconut": "coconut", "BitWalk-Coconut (int64 thoughts)": "bitwalk", "BitWalk-Coconut, learned bits": "learned"}
     torch.manual_seed(args.seed)
@@ -312,8 +322,7 @@ def main() -> None:
         x = torch.tensor([[eos] * (longest - len(i)) + i for i in ids], device="cuda")
         mask = torch.tensor([[0] * (longest - len(i)) + [1] * len(i) for i in ids], device="cuda")
         out = core.generate(input_ids=x, attention_mask=mask, max_new_tokens=args.native_tokens, do_sample=False, temperature=None, top_p=None, pad_token_id=eos)[:, longest:]
-        found = [re.findall(r"\\boxed\{(?:\\text\{)?([^{}]*)", t) for t in tok.batch_decode(out, skip_special_tokens=True)]
-        return [f[-1].replace("\\$", "") if f else "" for f in found], int((out != eos).sum())
+        return [final_answer(t) for t in tok.batch_decode(out, skip_special_tokens=True)], int((out != eos).sum())
 
     sets = {
         "deduction": {h: [draw(random.Random(f"test {args.seed} {h} {i}"), "deduction", h) for i in range(args.n_eval)] for h in TRAIN_HOPS + OOD_HOPS},

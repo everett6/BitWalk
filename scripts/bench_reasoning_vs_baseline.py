@@ -20,7 +20,7 @@ from torch import Tensor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import out_path, save  # noqa: E402
+from common import answer_loss, fit, load_lm, out_path, save  # noqa: E402
 
 from bitwalk import BitWalkSoftTokenBridge, RoPEBitWalkCodec, forced_latent_alignment_step  # noqa: E402
 from bitwalk.bridge import splice_soft_token  # noqa: E402
@@ -98,7 +98,7 @@ class Prompts:
         ids = [a + b + [self.eos] * n for a, b, n in zip(prompts, targets, pad)]
         labels = [[-100] * len(a) + b + [-100] * n for a, b, n in zip(prompts, targets, pad)]
         mask = [[1] * (width - n) + [0] * n for n in pad]
-        return *(torch.tensor(t, device=device) for t in (ids, labels, mask)), len(self.encode(self.describe(p[:1])[0]))
+        return [torch.tensor(t, device=device) for t in (ids, labels, mask)], len(self.encode(self.describe(p[:1])[0]))
 
     @staticmethod
     def parse(text: str) -> list[int]:
@@ -108,40 +108,19 @@ class Prompts:
 
 def train_adapter(arm: str, model, prompts: Prompts, p: Puzzles, plans: Tensor, args, bridge, codec) -> list[dict]:
     """Trains the active LoRA; the 'latent' arm also trains the bridge. Same steps and batch for every arm."""
-    lora = [q for q in model.parameters() if q.requires_grad]
-    groups = [{"params": lora, "lr": args.lr}]
-    if arm == "latent":
-        groups.append({"params": list(bridge.parameters()), "lr": args.bridge_lr})
-    optimizer = torch.optim.AdamW(groups, weight_decay=0.0)
-    schedule = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, [g["lr"] for g in groups], total_steps=args.steps, pct_start=0.050001  # exactly one warm-up step would divide by zero
-    )
-    log, begin = [], time.time()
     order = torch.cat([torch.randperm(len(p)) for _ in range(args.steps * args.batch_size // len(p) + 1)])
-    for step in range(1, args.steps + 1):
-        rows = order[(step - 1) * args.batch_size : step * args.batch_size].to(plans.device)
-        ids, labels, mask, soft_pos = prompts.train_batch(arm, p[rows], plans[rows], "cuda")
-        if arm == "latent":
-            paths = codec.pack_int64(plans[rows])
-            stats = forced_latent_alignment_step(
-                model, bridge, codec, paths, ids, labels, mask, soft_pos, args.lambda_kl, optimizer=optimizer
-            )
-        else:
-            span = labels.shape[1] - int((labels != -100).any(0).int().argmax()) + 1
-            logits = model(input_ids=ids, attention_mask=mask, use_cache=False, logits_to_keep=span).logits[:, :-1]
-            labels = labels[:, -span:]
-            keep = labels[:, 1:] != -100
-            loss = F.cross_entropy(logits[keep].float(), labels[:, 1:][keep])
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(lora, 1.0)
-            optimizer.step()
-            stats = {"ce": loss.detach()}
-        schedule.step()
-        if step % max(1, args.steps // 10) == 0:
-            log.append({"step": step, "ce": round(float(stats["ce"]), 4), "seconds": round(time.time() - begin)})
-            print(f"  {arm}: {log[-1]}", flush=True)
-    return log
+
+    def loss(i: int) -> Tensor:
+        rows = order[i * args.batch_size : (i + 1) * args.batch_size].to(plans.device)
+        tensors, soft_pos = prompts.train_batch(arm, p[rows], plans[rows], "cuda")
+        if arm != "latent":
+            return answer_loss(model, *tensors)
+        return forced_latent_alignment_step(model, bridge, codec, codec.pack_int64(plans[rows]), *tensors, soft_pos, args.lambda_kl)["loss"]
+
+    groups = [{"params": [q for q in model.parameters() if q.requires_grad], "lr": args.lr}]
+    if arm == "latent":
+        groups.append({"params": bridge.parameters(), "lr": args.bridge_lr})
+    return fit(arm, loss, groups, args.steps)
 
 
 @torch.no_grad()
@@ -221,9 +200,6 @@ def main() -> None:
     args = parser.parse_args()
     dest = out_path(args.out)
 
-    from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-
     torch.manual_seed(args.seed)
     rng = torch.Generator("cuda").manual_seed(args.seed)
     test = generate(args.n_eval, "cuda", rng)
@@ -233,13 +209,8 @@ def main() -> None:
     # Baselines learn one consistent route per puzzle; plan readers must cope with any valid route.
     fixed, varied = shortest_plans(train), shortest_plans(train, randomise=True)
 
-    local = {"local_files_only": not args.allow_download}
-    prompts = Prompts(AutoTokenizer.from_pretrained(args.model_id, **local))
-    base = AutoModelForCausalLM.from_pretrained(args.model_id, dtype=torch.bfloat16, **local).to("cuda")
-    config = LoraConfig(r=16, lora_alpha=32, target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM")
-    model = get_peft_model(base, config, adapter_name="direct")
-    for name in ("cot", "latent", "text"):
-        model.add_adapter(name, config)
+    tok, model = load_lm(args.model_id, ["direct", "cot", "latent", "text"], args.allow_download)
+    prompts = Prompts(tok)
     codec = RoPEBitWalkCodec(d=256, steps=HORIZON).to("cuda")
     bridge = BitWalkSoftTokenBridge(256, model.get_input_embeddings().weight).to("cuda")
 

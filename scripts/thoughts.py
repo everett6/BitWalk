@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import torch
 import torch.nn.functional as F
-from common import ROOT, collate, encode
+from common import ROOT, collate, encode, overlaps, words as word_groups
 from torch import Tensor
 from torch.utils.checkpoint import checkpoint
 
@@ -127,6 +127,9 @@ def kernels(tok, most: int = 5) -> tuple[dict[int, list[Row]], dict[int, list[Ro
     repos = sorted({repo for _, _, repo in found.values()})
     random.Random(0).shuffle(repos)
     held, newline = set(repos[: len(repos) // 8]), "\n"
+    old, new = ([code for code, (_, _, repo) in found.items() if (repo in held) == out] for out in (False, True))
+    copies = {new[j] for _, _, j in overlaps(map(word_groups, old), [*map(word_groups, new)], 0.8)}  # projects copy from each other
+    found = {code: x for code, x in found.items() if code not in copies}
     train, test = {}, {}
     notes = encode(tok, [n for n, _, _ in found.values()])
     for (code, (_, name, repo)), note in zip(found.items(), notes):

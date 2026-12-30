@@ -18,7 +18,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import answer_loss, collate, decode, encode, fit, load_lm, out_path, save, timed  # noqa: E402
+from common import answer_loss, collate, decode, encode, fit, keep_weights, load_lm, out_path, save, timed  # noqa: E402
 
 from bitwalk import (  # noqa: E402
     BitWalkSoftTokenBridge,
@@ -95,6 +95,9 @@ def main() -> None:
     parser.add_argument("--out", default="results/ppnl", help="output path without extension")
     args = parser.parse_args()
     dest = out_path(args.out)
+    saved = ROOT / "checkpoints" / dest.name
+    if not args.eval_only:
+        keep_weights(saved / "bitwalk.pt")
     from peft import set_peft_model_state_dict
     from safetensors.torch import load_file
 
@@ -167,20 +170,21 @@ def main() -> None:
         logs[arm] = fit(arm, loss, groups, args.steps)
         torch.cuda.empty_cache()
 
-    saved, arms = ROOT / "checkpoints" / dest.name, ("direct", "cot", "text", "latent")
+    arms = ("direct", "cot", "text", "latent")
     if args.eval_only:
         for arm in arms:
             set_peft_model_state_dict(model, load_file(saved / arm / "adapter_model.safetensors"), arm)
         state = torch.load(saved / "bitwalk.pt")
         bridge.load_state_dict(state["bridge"])
         policy.load_state_dict(state["policy"])
-        logs = json.loads(Path(f"{dest}.json").read_text())["train_log"]
+        logs = json.loads((saved / "train_log.json").read_text())
     else:
         logs["proposer"] = fit("proposer", policy_loss, [{"params": policy.parameters(), "lr": 1e-3}], args.policy_steps)
         for arm in arms:
             train_arm(arm)
         print(f"  peak training VRAM {torch.cuda.max_memory_allocated() / 2**20:.0f} MB")
         model.save_pretrained(saved)
+        (saved / "train_log.json").write_text(json.dumps(logs))
         torch.save({"bridge": bridge.state_dict(), "policy": policy.state_dict()}, saved / "bitwalk.pt")
     model.eval()
     policy.eval()

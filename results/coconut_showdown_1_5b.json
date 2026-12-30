@@ -11,19 +11,6 @@
     "out": "results/coconut_showdown_1_5b"
   },
   "results": {
-    "deduction | Untrained model, its own long reasoning": {
-      "right": {
-        "2-4": 0.033854166666666664,
-        "5-6": 0.03515625,
-        "2": 0.0234375,
-        "3": 0.0390625,
-        "4": 0.0390625,
-        "5": 0.0234375,
-        "6": 0.046875
-      },
-      "tokens": 1016.603125,
-      "ms": 359.27705878594907
-    },
     "deduction | Base, direct answer": {
       "right": {
         "2-4": 0.4817708333333333,
@@ -49,13 +36,6 @@
       },
       "tokens": 8.0,
       "ms": 102.83521399833262
-    },
-    "gsm8k | Untrained model, its own long reasoning": {
-      "right": {
-        "test": 0.6171875
-      },
-      "tokens": 858.34375,
-      "ms": 938.6268482109017
     },
     "deduction | Vanilla Coconut": {
       "right": {
@@ -166,6 +146,26 @@
       "swapped": {
         "test": 0.1015625
       }
+    },
+    "deduction | Untrained model, its own long reasoning": {
+      "right": {
+        "2-4": 0.033854166666666664,
+        "5-6": 0.03515625,
+        "2": 0.0234375,
+        "3": 0.0390625,
+        "4": 0.0390625,
+        "5": 0.0234375,
+        "6": 0.046875
+      },
+      "tokens": 1016.603125,
+      "ms": 362.3105881313222
+    },
+    "gsm8k | Untrained model, its own long reasoning": {
+      "right": {
+        "test": 0.625
+      },
+      "tokens": 858.34375,
+      "ms": 936.5870959998119
     }
   },
   "train_log": {

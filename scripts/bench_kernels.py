@@ -1,6 +1,7 @@
 """GPU kernels: does a BitWalk plan help an LLM turn PyTorch modules into working Triton kernels?
 
-Trains on KernelBook. Tests on KernelBook modules from repositories kept out of training, and on KernelBench level 1.
+Trains on KernelBook. Tests on KernelBook modules from repositories kept out of training, without those that
+are nearly the same as a training module because projects copy from each other, and on KernelBench level 1.
 A kernel counts when it runs and gives the values of the PyTorch module on three random inputs without calling
 PyTorch for the work. Generated code runs in a sandbox (see check_kernels.py).
 Data: data/kernelbook/train.parquet (GPUMODE/KernelBook) and data/kernelbench (ScalingIntelligence/KernelBench).
@@ -20,7 +21,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from check_kernels import run_checked  # noqa: E402
-from common import encode, load_lm, out_path, save  # noqa: E402
+from common import encode, load_lm, out_path, overlaps, save, words  # noqa: E402
 from textplans import TextPlans, versus  # noqa: E402
 
 from bitwalk.steps import split_lines  # noqa: E402
@@ -52,6 +53,8 @@ def load(tok, n_book: int, seed: int) -> tuple[list[dict], list[dict], list[dict
     random.Random(seed).shuffle(repos)
     held = set(repos[: len(repos) // 8])
     train, book = [r for r in rows if r["repo_name"] not in held], [r for r in rows if r["repo_name"] in held]
+    known = {j for _, _, j in overlaps((words(r["python_code"]) for r in train), [words(r["python_code"]) for r in book], 0.8)}
+    book = [r for j, r in enumerate(book) if j not in known]
     book = [
         {"reference": r["python_code"], "answer": r["triton_code"], "entry": r["entry_point"]} for r in book[: n_book * 3 // 2]
     ]

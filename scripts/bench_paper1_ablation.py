@@ -19,7 +19,7 @@ from torch import Tensor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import out_path, save  # noqa: E402
+from common import answer_loss, fit, load_lm, out_path, save  # noqa: E402
 
 from bitwalk import CODEBOOKS, BitWalkSoftTokenBridge, RoPEBitWalkCodec, forced_latent_alignment_step  # noqa: E402
 from bitwalk.bridge import splice_soft_token, symmetric_kl  # noqa: E402
@@ -74,45 +74,25 @@ class Task:
         return tuple(torch.tensor(x, device=self.device) for x in (ids, labels, mask))
 
 
-def train(model, task: Task, args, rng, held_out: set, bridge=None, codec=None) -> list[dict]:
+def train(name: str, model, task: Task, args, rng, held_out: set, bridge=None, codec=None) -> list[dict]:
     """Trains the active LoRA, and the bridge if given, on walks outside ``held_out``."""
-    lora = [p for p in model.parameters() if p.requires_grad]
-    groups = [{"params": lora, "lr": args.lr}]
-    if bridge is not None:
-        groups.append({"params": list(bridge.parameters()), "lr": args.bridge_lr})
-    optimizer = torch.optim.AdamW(groups, weight_decay=0.0)
-    schedule = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, [g["lr"] for g in groups], total_steps=args.train_steps, pct_start=0.050001  # exactly one warm-up step would divide by zero
-    )
-    log, start = [], time.time()
-    for step in range(1, args.train_steps + 1):
+
+    def loss(_: int) -> Tensor:
         walks = []
         while len(walks) < args.batch_size:
             walk = random_walk(args.walk_steps, rng)
             if walk not in held_out:
                 walks.append(walk)
-        ids, labels, mask = task.batch(walks, as_text=bridge is None)
-        if bridge is not None:
-            paths = codec.pack_int64(torch.tensor(walks, device=task.device))
-            stats = forced_latent_alignment_step(
-                model, bridge, codec, paths, ids, labels, mask, len(task.prefix), args.lambda_kl, optimizer=optimizer
-            )
-        else:
-            span = labels.shape[1] - int((labels != -100).any(0).int().argmax()) + 1
-            logits = model(input_ids=ids, attention_mask=mask, use_cache=False, logits_to_keep=span).logits[:, :-1]
-            labels = labels[:, -span:]
-            keep = labels[:, 1:] != -100
-            loss = F.cross_entropy(logits[keep].float(), labels[:, 1:][keep])
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(lora, 1.0)
-            optimizer.step()
-            stats = {"ce": loss.detach()}
-        schedule.step()
-        if step % max(1, args.train_steps // 20) == 0:
-            log.append({"step": step, **{k: round(float(v), 4) for k, v in stats.items()}})
-            print(f"  {log[-1]}  {time.time() - start:.0f}s", flush=True)
-    return log
+        tensors = task.batch(walks, as_text=bridge is None)
+        if bridge is None:
+            return answer_loss(model, *tensors)
+        paths = codec.pack_int64(torch.tensor(walks, device=task.device))
+        return forced_latent_alignment_step(model, bridge, codec, paths, *tensors, len(task.prefix), args.lambda_kl)["loss"]
+
+    groups = [{"params": [p for p in model.parameters() if p.requires_grad], "lr": args.lr}]
+    if bridge is not None:
+        groups.append({"params": bridge.parameters(), "lr": args.bridge_lr})
+    return fit(name, loss, groups, args.train_steps)
 
 
 @torch.no_grad()
@@ -189,18 +169,9 @@ def main() -> None:
     args = parser.parse_args()
     out = out_path(args.out)
 
-    from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-
-    local = {"local_files_only": not args.allow_download}
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
-    tokenizer = AutoTokenizer.from_pretrained(args.model_id, **local)
-    base = AutoModelForCausalLM.from_pretrained(args.model_id, dtype=torch.bfloat16, **local).to("cuda")
-    config = LoraConfig(r=16, lora_alpha=32, target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM")
-    model = get_peft_model(base, config, adapter_name="latent")
-    model.add_adapter("text", config)
-
+    tokenizer, model = load_lm(args.model_id, ["latent", "text"], args.allow_download)
     codec = RoPEBitWalkCodec(d=256, steps=args.walk_steps).to("cuda")
     bridge = BitWalkSoftTokenBridge(256, model.get_input_embeddings().weight).to("cuda")
     task = Task(tokenizer, "cuda")
@@ -215,7 +186,7 @@ def main() -> None:
         model.set_adapter(name)
         torch.cuda.reset_peak_memory_stats()
         latent = name == "latent"
-        logs[name] = train(model, task, args, rng, set(walks), bridge if latent else None, codec if latent else None)
+        logs[name] = train(name, model, task, args, rng, set(walks), bridge if latent else None, codec if latent else None)
         train_vram[name] = torch.cuda.max_memory_allocated() / 2**30
 
     model.eval()

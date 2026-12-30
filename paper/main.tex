@@ -534,8 +534,7 @@ trained for 12,000 steps, the others for 6,000. The untrained model was cut off 
 
 \paragraph{School mathematics.} We ran the same arms on 128 random GSM8K test problems. Written steps get 63.3\%, a direct answer 30.5\%. Coconut gets 14.1\%, the first
 BitWalk version 14.8\% and learned bits 11.7\%; with another problem's thoughts they get 9.4\%, 10.9\% and 10.2\%. Hidden thoughts therefore failed: they are worse than no
-thoughts and carry almost nothing about the problem. The training set has only 7,335 problems. The untrained model gets at least 61.7\%; its answer
-reader rejects some right answers that carry a unit, so this is a lower limit.
+thoughts and carry almost nothing about the problem. The training set has only 7,335 problems. The untrained model gets 62.5\% with its own long reasoning.
 
 \subsection{A thinking core beside the model}
 Here the 0.5B model is frozen and reads the prompt once. Four small layers with 8.0 million parameters then step from two 64-bit integers to the next two, looking facts up in the prompt,
@@ -593,7 +592,7 @@ answers of the normal model reaches 13.6\%, against 10.2\% for eight BitWalk pla
 blind comparisons of stories, BitWalk beats the normal model 72.0\% of the time but plain fine-tuning only 45.2\% (95\% interval 39.5 to 50.8). Stories with the right
 plan win only 44.5\% against stories with another prompt's plan. The judge, a 4B model, picks the story that fits the prompt 73.5\% of the time.
 On held-out KernelBook modules BitWalk is 1.5 points ahead of plain fine-tuning (95\% interval $-3.0$ to $+6.0$), and the plan from the answer key is
-no better, so the plan is not shown to help. These modules come from projects outside the training set, but 72 of the 300 candidates they were drawn from are at least 80\% like a training module, so the scores may partly be memory. No arm solved any of 100 KernelBench~\cite{kernelbench} level-1 tasks.
+no better, so the plan is not shown to help. These modules come from projects outside the training set, but 64 of the 300 candidates they were drawn from are at least 80\% like a training module, so the scores may partly be memory. No arm solved any of 100 KernelBench~\cite{kernelbench} level-1 tasks.
 
 \paragraph{Arcs chosen with a self-written rubric.} In a second writing test the four symbols are story moves: set an anchor, raise the tension, shift the view, and stop. The
 builder writes three criteria per prompt, a small critic trained on the builder's own grades scores 64 arcs of up to 16 moves, and arcs like known clich\'es lose

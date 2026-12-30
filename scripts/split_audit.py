@@ -12,38 +12,16 @@ import argparse
 import random
 import re
 import sys
-import unicodedata
-from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 
 import bench_thinking_core as bench
 import bench_thinking_core_english as english
 import thoughts
-from common import out_path, save
-
-
-def words(text: str) -> frozenset:
-    """Its groups of three words, without case and punctuation."""
-    found = re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold())
-    return frozenset(zip(found, found[1:], found[2:])) or frozenset([tuple(found)])
+from common import out_path, overlaps, save, words
 
 
 def roads(facts: str) -> frozenset:
     return frozenset(x.strip() for x in re.split(r"[,;]", facts.split(":", 1)[1]) if x.strip())
-
-
-def overlaps(train: Iterable[frozenset], test: list[frozenset], near: float) -> list[tuple[float, int, int]]:
-    """(best similarity, its training problem, test problem) for every test problem that reaches ``near``; 1.0 is the same problem."""
-    holders, best = defaultdict(list), {}
-    for j, parts in enumerate(test):
-        for part in parts:
-            holders[part].append(j)
-    for i, parts in enumerate(train):
-        for j, n in Counter(j for part in parts for j in holders.get(part, ())).items():
-            alike = n / (len(parts) + len(test[j]) - n)
-            if alike >= near and alike > best.get(j, (0,))[0]:
-                best[j] = alike, i, j
-    return sorted(best.values(), reverse=True)
 
 
 def drawn(task: str, steps: int, batch: int, seed: int) -> Iterator[str]:

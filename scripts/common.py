@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import time
-from collections.abc import Callable
+import unicodedata
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
 from functools import partial
 from pathlib import Path
 
@@ -57,11 +60,37 @@ class Stages:
             print(f"    stage {self.now} from step {step}", flush=True)
 
 
+def keep_weights(last: Path) -> None:
+    """Stops a run that would write over trained weights. ``last`` is the file that a finished training writes last."""
+    if last.exists():
+        raise SystemExit(f"{last.parent} holds trained weights. Use --eval_only or another --out, or delete that folder first.")
+
+
 def finished_arms(dest: Path, args: dict) -> tuple[dict, dict]:
     """Results and training logs of the arms an interrupted run with the same arguments had finished."""
     partial = Path(f"{dest}.partial.json")
     old = json.loads(partial.read_text()) if partial.exists() else {}
     return (old["results"], old["train_log"]) if old.get("args") == args else ({}, {})
+
+
+def words(text: str) -> frozenset:
+    """Its groups of three words, without case and punctuation."""
+    found = re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold())
+    return frozenset(zip(found, found[1:], found[2:])) or frozenset([tuple(found)])
+
+
+def overlaps(train: Iterable[frozenset], test: list[frozenset], near: float) -> list[tuple[float, int, int]]:
+    """(best similarity, its training problem, test problem) for every test problem that reaches ``near``; 1.0 is the same problem."""
+    holders, best = defaultdict(list), {}
+    for j, parts in enumerate(test):
+        for part in parts:
+            holders[part].append(j)
+    for i, parts in enumerate(train):
+        for j, n in Counter(j for part in parts for j in holders.get(part, ())).items():
+            alike = n / (len(parts) + len(test[j]) - n)
+            if alike >= near and alike > best.get(j, (0,))[0]:
+                best[j] = alike, i, j
+    return sorted(best.values(), reverse=True)
 
 
 def load_lm(model_id: str, adapters: list[str], allow_download: bool = False):

@@ -428,7 +428,8 @@ learned from training answers. "Fine-tuned" is the same model and data without B
 On kernels BitWalk is level with fine-tuning (+1.5 points, 95% interval -3.0 to +6.0). It beats a wrong plan by 4.5 points
 (0.5 to 8.5), but a plan taken from the answer key gives only 10.0%, so the plan itself is not shown to help. No arm solved a
 KernelBench task. The KernelBook modules come from code projects that are not in training, but projects copy from each other: of the 300
-candidates the 200 were taken from, 72 are at least 80% like a training module. The scores may partly be memory. BitWalk did not improve maths. In writing it beats the untrained model, but so does plain fine-tuning, and
+candidates the 200 were taken from, 64 are at least 80% like a training module. The scores may partly be memory. The script now leaves such
+modules out, but these numbers are from before that change. BitWalk did not improve maths. In writing it beats the untrained model, but so does plain fine-tuning, and
 a plan made for another prompt does as well (about even in direct comparisons). The gain is from training, not from the plan.
 The writing judge is a 4B model that picks the story matching the prompt 73.5% of the time.
 
@@ -556,7 +557,7 @@ The same arms on GSM8K, real school maths, 128 random test problems. The questio
 
 | Arm | Correct | With another problem's thoughts | Tokens written | ms per problem |
 |---|---:|---:|---:|---:|
-| Untrained model, its own long reasoning | 61.7% or more | | 858 | 939 (in batches) |
+| Untrained model, its own long reasoning | 62.5% | | 858 | 937 (in batches) |
 | Direct answer | 30.5% | | 2 | 55 |
 | Written steps | **63.3%** | | 40 | 549 |
 | Coconut: free vectors | 14.1% | 9.4% | 3 | 149 |
@@ -565,8 +566,8 @@ The same arms on GSM8K, real school maths, 128 random test problems. The questio
 
 **Hidden thoughts failed here.** All three kinds do worse than answering directly, and only a little better than with another problem's
 thoughts, so they carry almost nothing useful. With 128 problems the three cannot be told apart. The training set is small (7,335 problems;
-Coconut's paper used 385,000). The untrained score is a lower limit: its answer reader counts replies such as `18 hours` as wrong
-when 18 is right, and we have not measured how often that happened.
+Coconut's paper used 385,000). The untrained score was first
+published as 61.7%, because the answer reader counted one right answer with a unit as wrong.
 
 **A thinking core beside the LLM** (`results/thinking_core_head2head_sums.md`, `results/thinking_core_head2head_chain.md`). The 0.5B model
 is frozen. It reads the prompt once, the core takes all steps alone, and the model writes the answer from two soft tokens. Trained on 2 to

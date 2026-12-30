@@ -17,7 +17,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import fit, out_path, save, timed  # noqa: E402
+from common import fit, keep_weights, out_path, save, timed  # noqa: E402
 
 from bitwalk import LatentBitWalkGRUProposer, RoPEBitWalkCodec  # noqa: E402
 from bitwalk.boxoban import DELTA, Levels, parse, play, search  # noqa: E402
@@ -77,11 +77,13 @@ def main() -> None:
     test = read_levels("test", 1)[0]
     dest = out_path(args.out)
     saved = ROOT / "checkpoints" / dest.name
+    if not args.eval_only:
+        keep_weights(saved / "policy.pt")
     codec = RoPEBitWalkCodec(d=256, steps=T).to("cuda")
     policy = LatentBitWalkGRUProposer(T, 1024, 400).to("cuda")
     if args.eval_only:
         policy.load_state_dict(torch.load(saved / "policy.pt"))
-        old = json.loads(Path(f"{dest}.json").read_text())
+        old = json.loads((saved / "train_log.json").read_text())
         log, n_train = old["train_log"], old["n_train"]
     else:
         texts = read_levels("train", args.files)
@@ -112,6 +114,7 @@ def main() -> None:
         log = fit("proposer", loss, [{"params": policy.parameters(), "lr": 1e-3}], args.steps)
         n_train = len(good)
         saved.mkdir(parents=True, exist_ok=True)
+        (saved / "train_log.json").write_text(json.dumps({"train_log": log, "n_train": n_train}))
         torch.save(policy.state_dict(), saved / "policy.pt")
     policy.eval()
 

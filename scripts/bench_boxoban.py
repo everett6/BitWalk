@@ -17,7 +17,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from bench_boxoban_search import DIGIT, T, read_levels, read_solutions, solves  # noqa: E402
-from common import answer_loss, collate, decode, encode, fit, load_lm, out_path, save, timed  # noqa: E402
+from common import answer_loss, collate, decode, encode, fit, keep_weights, load_lm, out_path, save, timed  # noqa: E402
 
 from bitwalk import (  # noqa: E402
     BitWalkSoftTokenBridge,
@@ -92,6 +92,8 @@ def main() -> None:
     tail = encode(tok, [TAIL])[0]
     dest = out_path(args.out)
     saved, logs = ROOT / "checkpoints" / dest.name, {}
+    if not args.eval_only:
+        keep_weights(saved / "bridge.pt")
 
     def pack(plans: list[list[int]]):
         # The end marker takes one of the 32 slots, so a plan can have at most 31 moves here.
@@ -141,12 +143,13 @@ def main() -> None:
         for arm in arms:
             set_peft_model_state_dict(model, load_file(saved / arm / "adapter_model.safetensors"), arm)
         bridge.load_state_dict(torch.load(saved / "bridge.pt"))
-        logs = json.loads(Path(f"{dest}.json").read_text())["train_log"]
+        logs = json.loads((saved / "train_log.json").read_text())
     else:
         texts, rows = read_levels("train", args.files), list(read_solutions("train", args.files))
         for arm in arms:
             train_arm(arm)
             model.save_pretrained(saved)
+        (saved / "train_log.json").write_text(json.dumps(logs))
         torch.save(bridge.state_dict(), saved / "bridge.pt")
         print(f"  peak training VRAM {torch.cuda.max_memory_allocated() / 2**20:.0f} MB", flush=True)
     model.eval()

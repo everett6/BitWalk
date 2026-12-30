@@ -102,6 +102,8 @@ def main(**defaults) -> None:
     parser.add_argument("--out", default="results/thinking_core", help="output path without extension")
     parser.set_defaults(**defaults)
     args = parser.parse_args()
+    if args.eval_samples % 64 == 1:
+        parser.error("--eval_samples would leave one problem alone, with nobody to swap thoughts with")
     dest = out_path(args.out)
     torch.manual_seed(args.seed)
     tok, model = load_lm(args.model_id, [f"{t}_{a}" for t in args.tasks for a in ARMS[:2] if a in args.arms] or ["unused"], args.allow_download)

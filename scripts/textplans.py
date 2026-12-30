@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import torch
-from common import answer_loss, collate, decode, encode, fit, timed
+from common import answer_loss, collate, decode, encode, fit, replace, timed
 
 from bitwalk import (
     BitWalkSoftTokenBridge,
@@ -34,7 +34,7 @@ class TextPlans:
         from sklearn.cluster import KMeans
 
         self.tok, self.model, self.head, self.train, self.test, self.split = tok, model, head, train, test, split
-        self.tail, self.rng, self.logs = encode(tok, [TAIL])[0], random.Random(seed), {}
+        self.tail, self.seed, self.rng, self.logs = encode(tok, [TAIL])[0], seed, random.Random(seed), {}
         # Step types come from training answers only; test answers are used for the "plan from the answer key" control.
         vectors, counts = self.step_vectors(train)
         self.centre, self.scale = vectors.mean(0), vectors.std(0)
@@ -73,21 +73,43 @@ class TextPlans:
         return torch.tensor([pad([next(kinds) for _ in range(n)], T) for n in counts], device="cuda")
 
     def fit(self, steps: int, policy_steps: int, saved: Path, micro: dict[str, int]) -> None:
-        """Trains the proposer, the plain fine-tune and BitWalk, 16 examples per step for the last two."""
+        """Trains the proposer, the plain fine-tune and BitWalk, 16 examples per step for the last two.
 
+        A finished training with the same settings and data is loaded instead.
+        """
+        kept, asked = saved / "trained.pt", {"steps": steps, "policy_steps": policy_steps, "micro": micro, "seed": self.seed}
+        parts = {"bridge": self.bridge, "policy": self.policy}
+        lora = {k: p for k, p in self.model.named_parameters() if ".tuned." in k or ".latent." in k}
+        old = torch.load(kept, weights_only=True) if kept.exists() else {}
+        if old.get("asked") == asked and self.same_plans(old["plans"]):
+            for k, p in lora.items():
+                p.data.copy_(old["lora"][k])
+            for k, part in parts.items():
+                part.load_state_dict(old[k])
+            self.logs = old["logs"]
+            print(f"  using the weights in {saved}", flush=True)
+        else:
+            self._train(steps, policy_steps, micro)
+            saved.mkdir(parents=True, exist_ok=True)
+            state = {"asked": asked, "plans": self.train_plans, "lora": lora, "logs": self.logs}
+            replace(kept, lambda p: torch.save(state | {k: part.state_dict() for k, part in parts.items()}, p))
+        self.policy.eval()
+        self.model.eval()
+
+    def same_plans(self, old: torch.Tensor) -> bool:
+        """The weights only fit these four step types. A GPU may round one step of many to another type, so not every one must match."""
+        return old.shape == self.train_plans.shape and (old == self.train_plans).float().mean().item() > 0.99
+
+    def _train(self, steps: int, policy_steps: int, micro: dict[str, int]) -> None:
         def policy_loss(_: int):
             pick = torch.randint(len(self.train), (512,), device="cuda")
             return -self.policy(512, self.context[pick], self.train_plans[pick])[1].mean() / T
 
         groups = [{"params": self.policy.parameters(), "lr": 3e-4}]
         self.logs["proposer"] = fit("proposer", policy_loss, groups, policy_steps)
-        self.policy.eval()
         for arm in ("tuned", "latent"):
             self._fit_arm(arm, steps, micro[arm])
         print(f"  peak training VRAM {torch.cuda.max_memory_allocated() / 2**20:.0f} MB", flush=True)
-        self.model.save_pretrained(saved, selected_adapters=["tuned", "latent"])
-        torch.save({"bridge": self.bridge.state_dict(), "policy": self.policy.state_dict()}, saved / "bitwalk.pt")
-        self.model.eval()
 
     def _fit_arm(self, arm: str, steps: int, micro: int) -> None:
         self.model.set_adapter(arm)

@@ -1,8 +1,9 @@
 import random
 
+import pytest
 import torch
 
-from scripts.bench_coconut_showdown import LearnedThinker, Thinker, notes_of, same
+from scripts.bench_coconut_showdown import LearnedThinker, Thinker, final_answer, notes_of, same
 from scripts.bench_swarm_and_engram_llm import Swarm, signatures
 
 
@@ -39,3 +40,17 @@ def test_answers_and_made_up_signatures():
     assert same(" $1,200.", "1200") and same("18.0", "18") and not same("", "18") and same(" A", "A")
     made = signatures(random.Random(0), 200)
     assert len({n for n, _ in made}) == 200 and made == signatures(random.Random(0), 200)
+
+
+@pytest.mark.parametrize("held, answer", [
+    ("18", "18"), (r"\$18", "18"), (r"18 \text{ hours}", "18"), (r"18\%", "18"), (r"1,\!200", "1200"), ("18 dollars", "18"), ("x = 18", "18"), ("-3.5", "-3.5"),
+    ("C", "C"), (r"\text{C}", "C"),
+])  # fmt: skip
+def test_the_untrained_model_gets_credit_for_answers_with_units(held, answer):
+    assert same(final_answer(rf"So \boxed{{7}}, no, \boxed{{{held}}}."), answer)
+
+
+def test_other_numbers_stay_wrong():
+    for held in (r"\frac{1}{2}", "18 hours 30 minutes", "5 and 6", "", "12"):
+        assert not same(final_answer(rf"\boxed{{{held}}}"), "2") and not same(final_answer(rf"\boxed{{{held}}}"), "18")
+    assert final_answer("The answer is 18") == ""

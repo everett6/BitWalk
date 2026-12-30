@@ -80,6 +80,8 @@ def main() -> None:
     parser.add_argument("--allow_download", action="store_true", help="fetch the model if it is not cached")
     parser.add_argument("--out", default="results/latent_reasoning", help="output path without extension")
     args = parser.parse_args()
+    if args.n_eval < 64 or args.n_eval % 64:
+        parser.error("--n_eval must be a multiple of 64")
     dest = out_path(args.out)
     arms = {
         "No thinking, answers only": "plain",

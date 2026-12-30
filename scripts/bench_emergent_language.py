@@ -83,6 +83,8 @@ def main() -> None:
     parser.add_argument("--allow_download", action="store_true", help="fetch the model if it is not cached")
     parser.add_argument("--out", default="results/emergent_language", help="output path without extension")
     args = parser.parse_args()
+    if args.n_eval % 64 == 1:
+        parser.error("--n_eval would leave one problem alone, with nobody to swap thoughts with")
     dest = out_path(args.out)
     torch.manual_seed(args.seed)
     tok, model = load_lm(args.model_id, [f"{t}_{a}" for t in args.tasks for a in ARMS], args.allow_download)
