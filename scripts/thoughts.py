@@ -142,8 +142,8 @@ def kernels(tok, most: int = 5) -> tuple[dict[int, list[Row]], dict[int, list[Ro
 
 
 def pieces(task: str, batch: int) -> tuple[int, int]:
-    """Backward passes per batch and problems in each: the LLM needs about 1.2 MB per token, and these two have long prompts."""
-    parts = -(-batch // (8 if task in ("kernels", "repair", "musique") else 16))
+    """Backward passes per batch and problems in each: the LLM needs about 1.2 MB per token, and these have long prompts or steps."""
+    parts = -(-batch // {"musique": 4, "kernels": 8, "repair": 8, "gsm8k": 8}.get(task, 16))
     return parts, -(-batch // parts)
 
 

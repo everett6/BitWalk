@@ -130,7 +130,7 @@ def gsm8k(split: str, allow_download: bool) -> list[Problem]:
 
 def final_answer(text: str) -> str:
     r"""What the last \boxed{} holds, without units: "18 \text{ hours}" is 18, but "\text{C}" stays C."""
-    held = (boxed(text) or "").split("=")[-1]
+    held = (boxed(text) or "").replace("{,}", ",").split("=")[-1]
     bare = re.sub(r"\\(?:text|mbox|mathrm)\s*\{[^{}]*\}|\\[!,; ]|[\\$%]|[^\W\d_]+", "", held).strip(" .")
     return bare if re.search(r"\d", bare) else re.sub(r"\\text\s*|[{}]", "", held).strip()
 

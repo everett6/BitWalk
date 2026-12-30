@@ -35,7 +35,7 @@ ASK = (
 
 def code_of(text: str) -> str:
     """The first code block, or the whole answer; a block cut off by the length limit still counts as code."""
-    found = re.search(r"```(?:python)?\n(.*?)(?:```|$)", text, re.S)
+    found = re.search(r"```[^\n`]*\n(.*?)(?:```|$)", text, re.S)
     return found.group(1) if found else text
 
 

@@ -63,7 +63,7 @@ class Stages:
 def keep_weights(last: Path) -> None:
     """Stops a run that would write over trained weights. ``last`` is the file that a finished training writes last."""
     if last.exists():
-        raise SystemExit(f"{last.parent} holds trained weights. Use --eval_only or another --out, or delete that folder first.")
+        raise SystemExit(f"{last.parent} holds trained weights. Use another --out (or --eval_only, where the script has it), or delete that folder first.")
 
 
 def finished_arms(dest: Path, args: dict) -> tuple[dict, dict]:

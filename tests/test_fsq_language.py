@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from bitwalk.fsq_language import LearnedBitWalkFSQ, RunningNorm, annealed, bit_usage_loss, hamming_distance, unique_thoughts
+from bitwalk.fsq_language import LearnedBitWalkFSQ, RunningNorm, annealed, bit_usage_loss, unique_thoughts
 
 
 def fsq(**kw):
@@ -72,7 +72,6 @@ def test_hash_helpers():
     codes = torch.tensor([[[1, 2], [1, 3], [1, 2], [-1, 2]], [[5, 5], [5, 5], [5, 5], [0, 0]]])
     assert unique_thoughts(codes).tolist() == [[True, True, False, True], [True, False, False, True]]
     assert unique_thoughts(codes[1], torch.tensor([False, True, True, True])).tolist() == [False, True, False, True]
-    assert hamming_distance(torch.tensor([0, 5, -1]), torch.tensor([-1, 4, -1])).tolist() == [64, 1, 0]
 
 
 def test_soft_bits_harden_as_tau_falls_and_are_never_used_at_inference():

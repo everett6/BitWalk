@@ -1,6 +1,6 @@
 """Fused GPU kernels: the two bit operations of a thought (logits -> int64, int64 -> rotary vector) and the Boxoban rules.
 
-Each does in one launch what takes PyTorch many . Without CUDA or Triton the callers run the
+Each does in one launch what takes PyTorch many launches. Without CUDA or Triton the callers run the
 plain PyTorch reference instead, with the same results and gradients.
 """
 

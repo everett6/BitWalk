@@ -23,12 +23,6 @@ def unique_thoughts(codes: Tensor, valid: Tensor | None = None) -> Tensor:
     return valid & ~(same & valid[..., None, :]).tril(-1).any(-1)
 
 
-def hamming_distance(a: Tensor, b: Tensor) -> Tensor:
-    """Number of different bits between int64 codes, 0 to 64."""
-    x = (a ^ b)[..., None] >> torch.arange(BITS, device=a.device)
-    return (x & 1).sum(-1)
-
-
 def annealed(progress: float, first: float = 1.0, last: float = 0.05) -> float:
     """Temperature after a share ``progress`` of training: falls by the same factor in every equal stretch."""
     return first * (last / first) ** min(max(progress, 0.0), 1.0)

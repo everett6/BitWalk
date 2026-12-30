@@ -20,7 +20,7 @@ from torch import Tensor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import answer_loss, fit, load_lm, out_path, save  # noqa: E402
+from common import answer_loss, fit, keep_weights, load_lm, out_path, save  # noqa: E402
 
 from bitwalk import BitWalkSoftTokenBridge, RoPEBitWalkCodec, forced_latent_alignment_step  # noqa: E402
 from bitwalk.bridge import splice_soft_token  # noqa: E402
@@ -199,6 +199,8 @@ def main() -> None:
     parser.add_argument("--out", default="results/reasoning_vs_baseline", help="output path without extension")
     args = parser.parse_args()
     dest = out_path(args.out)
+    saved = ROOT / "checkpoints" / dest.name
+    keep_weights(saved / "bitwalk.pt")
 
     torch.manual_seed(args.seed)
     rng = torch.Generator("cuda").manual_seed(args.seed)
@@ -226,7 +228,6 @@ def main() -> None:
         torch.cuda.empty_cache()
     train_vram = torch.cuda.max_memory_allocated() / 2**20
     model.eval()
-    saved = ROOT / "checkpoints" / dest.name
     model.save_pretrained(saved)
     torch.save({"bridge": bridge.state_dict(), "policy": policy.state_dict()}, saved / "bitwalk.pt")
 

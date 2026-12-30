@@ -19,7 +19,7 @@ from torch import Tensor, nn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import answer_loss, collate, decode, encode, fit, load_lm, out_path, param_count, save, timed  # noqa: E402
+from common import answer_loss, collate, decode, encode, fit, keep_weights, load_lm, out_path, param_count, save, timed  # noqa: E402
 
 from bitwalk import (  # noqa: E402
     CODEBOOKS,
@@ -93,6 +93,8 @@ def main() -> None:
     args = parser.parse_args()
 
     out = out_path(args.out)
+    saved = ROOT / "checkpoints" / out.name
+    keep_weights(saved / "bitwalk.pt")
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     test: dict[str, Problem] = {}
@@ -157,7 +159,6 @@ def main() -> None:
         logs[arm + "_vram_mb"] = torch.cuda.max_memory_allocated() / 2**20
         torch.cuda.empty_cache()
     model.eval()
-    saved = ROOT / "checkpoints" / out.name
     model.save_pretrained(saved)
     torch.save({"bridge": bridge.state_dict(), "architect": architect.state_dict()}, saved / "bitwalk.pt")
 

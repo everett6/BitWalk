@@ -16,9 +16,11 @@ import string
 import sys
 
 import bench_thinking_core as bench
+from common import encode
 from thoughts import Row
 
 FULL_TEXT = 3600  # characters of all paragraphs together, about 900 tokens; other paragraphs are added up to here
+MOST_TOKENS = 1100  # of a training problem; the longest 1.5% go up to 2,263, and a batch needs memory for its longest one
 
 
 def musique(row: dict, paragraphs: int = 6) -> Row:
@@ -63,13 +65,16 @@ def load(allow_download: bool) -> None:
     import datasets
     import pyarrow.parquet as pq
     from huggingface_hub import hf_hub_download
+    from transformers import AutoTokenizer
 
     datasets.config.HF_HUB_OFFLINE = not allow_download
     get = lambda split: pq.read_table(hf_hub_download(  # noqa: E731
         "dgslibisey/MuSiQue", f"default/{split}/0000.parquet", repo_type="dataset", revision="refs/convert/parquet", local_files_only=not allow_download)).to_pylist()  # fmt: skip
     train, test = ([musique(r) for r in get(split)] for split in ("train", "validation"))
+    tok = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-Coder-0.5B-Instruct", local_files_only=not allow_download)
+    sizes = map(len, encode(tok, ["".join((r.facts, r.question, *r.steps, r.answer)) for r in train]))
     bench.DATA["musique"] = bench.Data(
-        [r for r in train if len(r.facts) <= 1.5 * FULL_TEXT], {h: [r for r in test if len(r.steps) == h] for h in (2, 3, 4)}, ["2 hops", "3 hops", "4 hops"],
+        [r for r, n in zip(train, sizes) if n <= MOST_TOKENS], {h: [r for r in test if len(r.steps) == h] for h in (2, 3, 4)}, ["2 hops", "3 hops", "4 hops"],
         same_name, "MuSiQue: exact match or a listed alias; at most 6 paragraphs instead of the official 20, so not comparable with published scores.")  # fmt: skip
     train, test = ([gsm8k(r) for r in datasets.load_dataset("openai/gsm8k", "main", split=split)] for split in ("train", "test"))
     bench.DATA["gsm8k"] = bench.Data([r for r in train if len(r.steps) <= 8], {8: test}, ["all problems"], same_number, "GSM8K: the same number.")

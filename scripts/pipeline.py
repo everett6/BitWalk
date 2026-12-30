@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from bench_boxoban import TAIL, prompt, read_plan, words  # noqa: E402
 from bench_boxoban_search import T, read_levels, solves  # noqa: E402
-from common import collate, decode, encode, fit, load_lm, out_path, save, timed  # noqa: E402
+from common import collate, decode, encode, fit, keep_weights, load_lm, out_path, save, timed  # noqa: E402
 from textplans import versus  # noqa: E402
 
 from bitwalk import (  # noqa: E402
@@ -185,6 +185,7 @@ def main() -> None:
     args = parser.parse_args()
     torch.manual_seed(args.seed)
     rng, dest = random.Random(args.seed), out_path(args.out)
+    keep_weights(ROOT / "checkpoints" / dest.name / "policy.pt")
     s = Solver(args.model_id, args.budget, args.allow_download)
     s.load(ROOT / "checkpoints/boxoban", ROOT / "checkpoints/boxoban_search/policy.pt")
     train = [t for file in read_levels("train", args.files) for t in file]

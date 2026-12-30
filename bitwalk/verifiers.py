@@ -74,7 +74,7 @@ def run_sandboxed(code: str, stdin: str = "", seconds: float = 15, limit: int = 
         given.seek(0)
         try:
             box = subprocess.Popen(command, stdin=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        except OSError as e:  # the program is too long for a command line
+        except (OSError, ValueError) as e:  # too long for a command line, or it holds a NUL character
             return None, str(e)
         stopped = threading.Event()
 
@@ -111,9 +111,12 @@ report.flush()
 """
 
 
-def code_of(text: str) -> str:
-    blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
-    return blocks[-1] if blocks else text
+def code_of(text: str, name: str | None = None) -> str:
+    """The last code block that defines ``name``; without one the last Python block, else the last block, else the text."""
+    blocks = re.findall(r"```([^\n`]*)\n(.*?)(?:```|\Z)", text, re.S)  # an answer can be cut off inside a block
+    python = [code for tag, code in blocks if tag.strip().lower().startswith("py")]
+    defines = [code for _, code in blocks if name and re.search(rf"\b(?:def\s+{re.escape(name)}\b|{re.escape(name)}\s*=[^=])", code)]
+    return (defines or python or [code for _, code in blocks] or [text])[-1]
 
 
 def same_value(got, want) -> bool:
@@ -229,7 +232,7 @@ def _expand(text: str) -> str:
 
 
 def _plain(text: str) -> str:
-    text = text.strip().strip("$").strip()
+    text = text.strip().strip("$").strip().replace("{,}", ",")
     if len(text) > 512:
         raise Unsupported("too long")
     if "<" in text or ">" in text:
@@ -467,7 +470,7 @@ def verify(text: str, task: dict) -> Verdict:
             case "math":
                 return check_math(text, task["answer"])
             case "function":
-                return check_function(code_of(text), task["name"], task["cases"])
+                return check_function(code_of(text, task["name"]), task["name"], task["cases"])
             case "program":
                 return check_program(code_of(text), task["cases"])
             case "lean":

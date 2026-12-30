@@ -27,7 +27,7 @@ def test_boxed_takes_the_last_balanced_answer():
 @pytest.mark.parametrize(
     ("a", "b"),
     [(r"\dfrac{14}{3}", r"\frac{14}{3}"), (r"\frac12", "1/2"), ("x=5", "5"), (r"\text{Evelyn}", "Evelyn")]
-    + [("13,535", "13535"), (r"90^\circ", "90"), (r"\left( 3, 4 \right)", "(3,4)"), ("0.50", ".5"), (r"\$10", "10")],
+    + [("13,535", "13535"), ("1{,}080", "1080"), (r"90^\circ", "90"), (r"\left( 3, 4 \right)", "(3,4)"), ("0.50", ".5"), (r"\$10", "10")],
 )
 def test_same_answers_match(a, b):
     assert normalise(a) == normalise(b)

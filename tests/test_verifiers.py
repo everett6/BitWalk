@@ -40,6 +40,29 @@ def test_the_last_box_or_line_is_the_answer():
         verify("3", {"kind": "math", "answer": "[1,"})  # a broken truth is an error, not a wrong answer
 
 
+FUNCTION = "def double(x):\n    return 2 * x\n"
+
+
+@needs_box
+@pytest.mark.parametrize("answer", [
+    f"```python3\n{FUNCTION}```", f"```Python\n{FUNCTION}```", f"```python\n{FUNCTION}```\nOutput:\n```\n4\n```",
+    f"```python\n{FUNCTION}```\nUse:\n```python\nprint(double(2))\n```", f"```python\n{FUNCTION}",
+])  # fmt: skip
+def test_the_function_is_found_in_the_answer(answer):
+    assert verify(answer, DOUBLE).correct
+
+
+@needs_box
+def test_a_program_with_a_nul_character_is_wrong_and_the_output_block_is_not_the_program():
+    task = {"kind": "program", "cases": [["", "1"]]}
+    assert not verify("print(1)\0", task).correct
+    assert verify("```python\nprint(1)\n```\nOutput:\n```\n1\n```", task).correct
+
+
+def test_a_latex_thousands_comma():
+    assert equivalent("1{,}080", "1080") and not equivalent("1{,}080", "1081")
+
+
 @needs_box
 def test_programs():
     assert verify("```python\ndef double(x):\n    print('noise')\n    return 2 * x\n```", DOUBLE).correct

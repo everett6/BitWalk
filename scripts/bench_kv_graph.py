@@ -20,7 +20,7 @@ from torch import Tensor
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from bench_hypernet_and_context import CHUNK, COLORS, MB, Streams, set_sliders, wrap_layers  # noqa: E402
-from common import finished_arms, fit, load_lm, out_path, save, timed  # noqa: E402
+from common import finished_arms, fit, keep_weights, load_lm, out_path, save, timed  # noqa: E402
 
 from bitwalk import KVNodeGraph, RecurrentBitWalkHyperContext  # noqa: E402
 
@@ -84,6 +84,8 @@ def main() -> None:
     args = parser.parse_args()
     dest = out_path(args.out)
     results, logs = finished_arms(dest, vars(args))
+    if not results:  # not an interrupted run that goes on
+        keep_weights(ROOT / "checkpoints" / dest.name / "sliders.pt")
 
     tok, model = load_lm(args.model_id, ["sliders", "graph", "graph_no_edges"])
     adapters = wrap_layers(model)

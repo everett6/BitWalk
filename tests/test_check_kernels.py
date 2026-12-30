@@ -9,6 +9,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import check_kernels  # noqa: E402
 from check_kernels import run_checked  # noqa: E402
 
 REFERENCE = """
@@ -80,3 +81,25 @@ def test_generated_code_cannot_forge_a_pass(monkeypatch):
     results = run_checked([{"reference": REFERENCE, "candidate": c, "entry": "Model", "entry_new": "ModelNew"} for c in codes])
     assert [r["ok"] for r in results] == [True] + [False] * 4, results
     assert results[1]["why"] == results[2]["why"] == "wrong values"
+
+
+@pytest.mark.skipif(not (shutil.which("bwrap") and (ROOT / "data/kernelbench").exists()), reason="needs bubblewrap and KernelBench")
+@pytest.mark.parametrize("end", ["os._exit(75)", "open('/work/out.jsonl', 'w'); os._exit(75)"])
+def test_generated_code_cannot_ask_for_endless_restarts(monkeypatch, tmp_path, end):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    starts, real = [], check_kernels.subprocess.Popen
+
+    def popen(*a, **kw):
+        starts.append(1)
+        assert len(starts) < 6, "the same job starts again and again"
+        return real(*a, **kw)
+
+    monkeypatch.setattr(check_kernels.subprocess, "Popen", popen)
+    folders = [tmp_path / "given", tmp_path / "got"]
+    for f in folders:
+        f.mkdir()
+    for k in range(2):
+        torch.save({"args": [], "kwargs": {}, "state": {}, "inputs": []}, folders[0] / f"{k}.pt")
+    bad = PLAIN.replace("import torch, triton", f"import os, torch, triton\n{end}")
+    results = check_kernels._run_box("candidate", [{"candidate": c, "entry_new": "ModelNew"} for c in (PLAIN, bad)], *folders)
+    assert len(results) == 2 and results[1]["why"].startswith("crash")

@@ -104,6 +104,10 @@ def main(**defaults) -> None:
     args = parser.parse_args()
     if args.eval_samples % 64 == 1:
         parser.error("--eval_samples would leave one problem alone, with nobody to swap thoughts with")
+    for task in {*args.tasks} & {*DATA}:
+        fewest, longest = min(map(len, DATA[task].test.values())), len(DATA[task].test[max(DATA[task].test)])
+        if args.eval_samples > fewest or args.n_latency >= longest:
+            parser.error(f"{task} has test problems for at most --eval_samples {fewest} and --n_latency {longest - 1}")
     dest = out_path(args.out)
     torch.manual_seed(args.seed)
     tok, model = load_lm(args.model_id, [f"{t}_{a}" for t in args.tasks for a in ARMS[:2] if a in args.arms] or ["unused"], args.allow_download)

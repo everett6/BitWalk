@@ -22,7 +22,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import answer_loss, collate, decode, encode, fit, load_lm, out_path, save, timed  # noqa: E402
+from common import answer_loss, collate, decode, encode, fit, keep_weights, load_lm, out_path, save, timed  # noqa: E402
 
 from bitwalk import HybridTokenLatentRunner, SketchBridgeArchitect  # noqa: E402
 from bitwalk.programs import sandbox  # noqa: E402
@@ -175,6 +175,8 @@ def main() -> None:
     begin = time.time()
     torch.manual_seed(args.seed)
     dest = out_path(args.out)
+    saved = ROOT / "checkpoints" / dest.name
+    keep_weights(saved / "runners.pt")
     test_rng, rng = random.Random(f"test {args.seed}"), random.Random(f"train {args.seed}")
     test = [Task(test_rng) for _ in range(args.n_eval)]
     known = {(frozenset(t.walls), t.start) for t in test}
@@ -229,7 +231,6 @@ def main() -> None:
         logs[arm] = fit(arm, loss, groups, steps, 4 if arm in solvers else 1)
         torch.cuda.empty_cache()
     model.eval()
-    saved = ROOT / "checkpoints" / dest.name
     model.save_pretrained(saved)
     torch.save({k: r.state_dict() for k, r in runners.items()}, saved / "runners.pt")
 

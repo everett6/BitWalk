@@ -44,7 +44,7 @@ def test_answers_and_made_up_signatures():
 
 @pytest.mark.parametrize("held, answer", [
     ("18", "18"), (r"\$18", "18"), (r"18 \text{ hours}", "18"), (r"18\%", "18"), (r"1,\!200", "1200"), ("18 dollars", "18"), ("x = 18", "18"), ("-3.5", "-3.5"),
-    ("C", "C"), (r"\text{C}", "C"),
+    ("C", "C"), (r"\text{C}", "C"), ("1{,}080", "1080"),
 ])  # fmt: skip
 def test_the_untrained_model_gets_credit_for_answers_with_units(held, answer):
     assert same(final_answer(rf"So \boxed{{7}}, no, \boxed{{{held}}}."), answer)

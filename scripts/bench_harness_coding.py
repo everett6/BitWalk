@@ -24,7 +24,7 @@ from torch import Tensor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-from common import finished_arms, fit, load_lm, out_path, replace, save  # noqa: E402
+from common import finished_arms, fit, keep_weights, load_lm, out_path, replace, save  # noqa: E402
 
 from bitwalk.harness import SYSTEM, BitWalkAgentHarness, sandbox  # noqa: E402
 from bitwalk.verifiers import run_sandboxed, same_value  # noqa: E402
@@ -211,6 +211,8 @@ def main() -> None:
         "Control: same harness, random nodes": ("harness", True, True),
     }
     results, logs = finished_arms(dest, vars(args))
+    if not results:  # not an interrupted run that goes on
+        keep_weights(ROOT / "checkpoints" / dest.name / "harness.pt")
     record = {"args": vars(args), "results": results, "train_log": logs, "model_mb": model_mb}
 
     def train(name: str) -> list[dict]:

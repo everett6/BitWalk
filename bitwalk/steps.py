@@ -25,7 +25,7 @@ def normalise(answer: str) -> str:
 
     shortcut: x+1 and 1+x count as different, use a symbolic checker if arms ever differ by such answers
     """
-    s = re.sub(r"\\(?:text|mbox|mathrm|textbf)\{([^{}]*)\}", r"\1", answer)
+    s = re.sub(r"\\(?:text|mbox|mathrm|textbf)\{([^{}]*)\}", r"\1", answer.replace("{,}", ","))
     s = re.sub(r"\\[dt]frac", r"\\frac", s)
     s = re.sub(r"\\left|\\right|\\[!,;: ]|\\\$|\$|\^\{?\\circ\}?|\\%|%|\s", "", s)
     s = re.sub(r"\\frac(\d)(\d)", r"\\frac{\1}{\2}", s)

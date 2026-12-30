@@ -20,7 +20,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from bench_writing import Judge, load  # noqa: E402
-from common import decode, encode, fit, load_lm, out_path, save  # noqa: E402
+from common import decode, encode, fit, keep_weights, load_lm, out_path, save  # noqa: E402
 from textplans import TAIL, TextPlans, versus  # noqa: E402
 
 from bitwalk import BitWalkSoftTokenBridge, RoPEBitWalkCodec, RubricCritic  # noqa: E402
@@ -258,6 +258,7 @@ def main() -> None:
     dest = out_path(args.out)
     torch.manual_seed(args.seed)
     saved = ROOT / "checkpoints" / dest.name
+    keep_weights(saved / "latent/adapter_model.safetensors")
     saved.mkdir(parents=True, exist_ok=True)
 
     train, test = load("validation"), load("test")

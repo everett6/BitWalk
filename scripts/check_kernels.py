@@ -87,7 +87,7 @@ def _run_box(role: str, jobs: list[dict], *folders: Path, limit: int = 20) -> li
         done = 0
         while done < len(jobs):
             child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-            last, seen_lines = time.time(), done
+            last, seen_lines, kept = time.time(), done, out_file.read_text()
             while child.poll() is None:
                 time.sleep(0.05)
                 now = out_file.read_text().count("\n")
@@ -97,8 +97,11 @@ def _run_box(role: str, jobs: list[dict], *folders: Path, limit: int = 20) -> li
                 if time.time() - last > limit + (40 if seen_lines == done else 0):
                     child.kill()
             error = child.communicate()[1]
-            done = out_file.read_text().count("\n")
-            if done < len(jobs) and child.returncode != RESTART:
+            if not out_file.read_text().startswith(kept):  # generated code can write here too
+                out_file.write_text(kept)
+            before, done = done, out_file.read_text().count("\n")
+            # It can also exit with RESTART, so that only counts after progress; otherwise the same job would start forever.
+            if done < len(jobs) and (child.returncode != RESTART or done == before):
                 why = "crash or time limit: " + error.strip()[-150:]
                 with out_file.open("a") as f:
                     f.write(json.dumps({"why": why, "seconds": None}) + "\n")
