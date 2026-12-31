@@ -82,7 +82,7 @@ def train(name: str, world, encode: Encode, model: BitWalkWorldModel, core: Core
             valid = [m is not None for m in made]
             permitted = [m is not None and not world.hidden(m, reserved) for m in made]
             # A held-out result is neither encoded nor searched from.
-            good = [ok and world.reachable(t, m, t.budget - k - 1) for t, m, ok in zip(rows, made, permitted)]
+            good = [ok and world.reachable(t, m, t.budget - k - 1, reserved) for t, m, ok in zip(rows, made, permitted)]
             state = encode([world.text(m if ok else t.states[0]) for t, m, ok in zip(rows, made, permitted)])
             return Outcome(state, *(torch.tensor(x, device=device) for x in (valid, permitted, good)))
 
@@ -285,6 +285,8 @@ def report(record: dict) -> str:
                     x, y = ([s for c in COLUMNS for s in r["play"][m][c]["solved"]] for m in (new, old))
                     lines.append(versus(f"Seed {seed}: {MODES[new]}", x, MODES[old], y))
                     better.append(float(re.search(r"interval ([+-][\d.]+)%", lines[-1])[1]) > 0)
+                    won, lost = sum(p and not q for p, q in zip(x, y)), sum(q and not p for p, q in zip(x, y))
+                    lines[-1] += f"; it solved {won} of the {y.count(False)} tasks that the other way failed and failed {lost} of the {y.count(True)} that it solved"
             verdicts.append(f"**{claim} {'helps' if len(better) >= 3 and all(better) else 'is not shown to help'}.**")
         lines += ["", *verdicts, "The rule, fixed before the run, was an interval above zero in all of at least three seeds.", ""]
     lines += [f"{a['n_eval']} new tasks per column. A task counts only if the exact executor reached the goal. The predictor learns the frozen codec's codes of the next state, "

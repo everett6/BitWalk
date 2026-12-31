@@ -131,8 +131,12 @@ class Equations:
                 return None
         return made, total
 
-    def reachable(self, task: Task, m: Meaning, left: int) -> bool:
-        """Exact, see ``turn``; a test compares it with a full search."""
+    def reachable(self, task: Task, m: Meaning, left: int, reserved: frozenset | None) -> bool:
+        """Exact, see ``turn``; a test compares it with a full search.
+
+        Never relies on a held-out state in training: from a permitted state of at most TRAINED operations, undoing them one by
+        one is a shortest way, and it passes only through shorter orders, which are never kept out.
+        """
         return len(m[0]) <= left
 
     def task(self, rng: random.Random, depth: int, test: bool | None = None) -> Task:
@@ -153,7 +157,7 @@ class Equations:
                 for _ in range(20):
                     kind = rng.choice(self.kinds)
                     other = kind, rng.choice(self.numbers[kind])
-                    if (made := self.after(m, other)) and self.reachable(task, made, left):
+                    if (made := self.after(m, other)) and self.reachable(task, made, left, None):
                         operation = other
                         break
             task.operations.append(operation)
@@ -231,14 +235,21 @@ class Lists:
         made = tuple(PLAIN[operation[0]](state, operation[1]))
         return made if self.allowed(made) else None
 
-    def reachable(self, task: Task, state: tuple, left: int) -> bool:
-        """Breadth-first search over everything that ``left`` steps can do."""
+    def reachable(self, task: Task, state: tuple, left: int, reserved: frozenset | None) -> bool:
+        """Breadth-first search over everything that ``left`` steps can do.
+
+        In training only through permitted states: a goal that can be reached through held-out ones alone counts as unreachable.
+        ``reserved`` None searches everywhere.
+        """
+        shown = lambda s: reserved is None or not self.hidden(s, reserved)  # noqa: E731
+        if not shown(state):
+            return False
         goal, seen, edge = task.states[-1], {state}, {state}
         for _ in range(left):
             if goal in seen:
                 return True
             # No operation makes a list longer.
-            edge = {b for a in edge for o in self.every if (b := self.after(a, o)) and len(b) >= len(goal)} - seen
+            edge = {b for a in edge for o in self.every if (b := self.after(a, o)) and len(b) >= len(goal) and b not in seen and shown(b)}
             seen |= edge
         return goal in seen
 

@@ -785,6 +785,8 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results, also the chart at the top; new runs appear by themselves
 ```
 
+Notes on every finding so far, failures included, are in [RESEARCH_LOG.md](RESEARCH_LOG.md).
+
 ## Not shown yet
 
 `LatentSwarmOrchestrator` is the token-free communication primitive for an OpenCode-backed worker swarm. Give it a

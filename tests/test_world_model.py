@@ -96,11 +96,11 @@ def search(world, m, left: int) -> bool:
 def test_what_is_reachable_agrees_with_a_full_search():
     rng, world = random.Random(3), WORLDS["equations"]
     states = [world.task(rng, rng.randint(1, 3)).states[0] for _ in range(12)]
-    assert all(world.reachable(None, m, left) == search(world, m, left) for m in states for left in (0, 1, 2))
+    assert all(world.reachable(None, m, left, None) == search(world, m, left) for m in states for left in (0, 1, 2))
     lists, start = WORLDS["lists"], (3, 1, 2)
     task = worlds.Task([start, (4, 2, 3), (3, 2, 4)], [("+", 1), ("reverse", 0)], 2)
-    assert lists.reachable(task, (2, 1, 3), 1) and lists.reachable(task, start, 2)  # reversing first is as good
-    assert not lists.reachable(task, start, 1) and not lists.reachable(task, (1, 2), 2)
+    assert lists.reachable(task, (2, 1, 3), 1, None) and lists.reachable(task, start, 2, None)  # reversing first is as good
+    assert not lists.reachable(task, start, 1, None) and not lists.reachable(task, (1, 2), 2, None)
 
 
 @pytest.mark.parametrize("name", WORLDS)
@@ -187,9 +187,49 @@ def test_training_never_asks_about_a_held_out_state(monkeypatch):
     world, asked = WORLDS["lists"], []
     held = worlds.reserve(world, [t for c in COLUMNS for t in tasks(world, c, 200)])
     real = type(world).reachable
-    monkeypatch.setattr(type(world), "reachable", lambda self, task, state, left: asked.append(state) or real(self, task, state, left))
+    monkeypatch.setattr(type(world), "reachable", lambda self, task, state, left, reserved: asked.append(state) or real(self, task, state, left, reserved))
     bench.train("x", world, encode, model("lists"), bench.CORES["int64"], 3, 64, 0, held)
     assert len(asked) > 50 and not any(world.hidden(a, held) for a in asked)
+
+
+def test_a_way_through_a_held_out_state_does_not_count():
+    world, start, middle, goal = WORLDS["lists"], (4, 3, 12), (8, 7, 16), (8, 15, 31)  # + 4, then the running sum: the only way
+    task, held = worlds.Task([start, middle, goal], [("+", 4), ("sums", 0)], 2), frozenset({world.key(middle)})
+    assert not any(world.hidden(s, frozenset()) for s in task.states)
+    assert world.reachable(task, start, 2, None) and world.reachable(task, start, 2, frozenset())
+    assert not world.reachable(task, start, 2, held) and not world.reachable(task, middle, 1, held)
+    # Two ways, through (35, 5, 10) and through (1, 2): with one held out the other still counts.
+    start, one, two, goal = (7, 1, 2), (35, 5, 10), (1, 2), (5, 10)
+    task = worlds.Task([start, one, goal], [("*", 5), ("drop", 0)], 2)
+    assert all(world.reachable(task, start, 2, frozenset({world.key(m)})) for m in (one, two))
+    assert not world.reachable(task, start, 2, frozenset(map(world.key, (one, two))))
+
+
+def test_training_searches_only_permitted_states(monkeypatch):
+    """The label that training really uses after dropping the 9: from (4, 3, 12) the only way on is held out."""
+    world, labels = WORLDS["lists"], []
+    start, middle, goal = (4, 3, 12), (8, 7, 16), (8, 15, 31)
+    before = (9, *start)
+    held = frozenset({world.key(middle)})
+    task = worlds.Task([before, goal], [("drop", 0)], 3)
+    m = model("lists")
+    monkeypatch.setattr(m, "candidates", lambda v, message, left, width: (torch.full((len(v), width), world.kinds.index("drop")), torch.zeros(len(v), width, dtype=torch.long)))
+    monkeypatch.setattr(m, "loss", lambda states, kinds, numbers, steps, budget, run, goal, blind: labels.append(run(0, kinds[:, 0], numbers[:, 0])) or {"x": m.kind.weight.sum()})
+    for reserved in (frozenset(), held):
+        bench.train("x", world, encode, m, bench.CORES["int64"], 1, 1, 0, reserved, fixed=[task])
+    assert [(x.valid.item(), x.permitted.item(), x.reachable.item()) for x in labels] == [(True, True, reachable) for reachable in (True, False)]
+    assert world.after(before, ("drop", 0)) == start and not world.hidden(before, held)
+
+
+def test_equation_labels_never_need_a_held_out_state():
+    world, rng = WORLDS["equations"], random.Random(4)
+    for _ in range(300):
+        task = draw_task(world, rng, "train")
+        for k, state in enumerate(task.states[:-1]):
+            for o in rng.sample(every(world), 20):
+                made, left = world.after(state, o), task.budget - k - 1
+                if made and not world.hidden(made, frozenset()) and world.reachable(task, made, left, frozenset()):
+                    assert len(made[0]) <= left and not any(worlds.kept_out(tuple(op for op, _ in made[0][:i])) for i in range(len(made[0]) + 1))
 
 
 class Listener(BitWalkWorldModel):
@@ -239,9 +279,9 @@ def test_the_last_operation_is_judged_with_zero_steps_left(mode):
 
 def test_with_zero_steps_left_only_the_goal_is_good():
     equations, lists = WORLDS["equations"], WORLDS["lists"]
-    assert equations.reachable(None, ((), 6), 0) and not equations.reachable(None, ((("*", 2),), 12), 0)
+    assert equations.reachable(None, ((), 6), 0, None) and not equations.reachable(None, ((("*", 2),), 12), 0, None)
     task = worlds.Task([(3, 1), (1, 3)], [("sort", 0)], 1)
-    assert lists.reachable(task, (1, 3), 0) and not lists.reachable(task, (3, 1), 0)
+    assert lists.reachable(task, (1, 3), 0, None) and not lists.reachable(task, (3, 1), 0, None)
 
 
 # ---------------------------------------------------------------- the loop
@@ -339,7 +379,7 @@ def test_the_report_needs_three_clear_seeds():
     for last, words in ((high, "one step helps"), (low, "one step is not shown to help")):
         results = {f"equations | int64 | {s}": result(low, x, x) for s, x in enumerate((high, high, last))}
         text = bench.report({"args": {"seeds": 3, "n_eval": 100, "steps": 1, "batch": 1}, "results": results, "parameters": 1, "solutions": 9})
-        assert words in text and "instead of one is not shown to help" in text and "| int64 | 2 | most promising of 4 imagined results |" in text
+        assert "it solved 150 of the 180 tasks that the other way failed and failed 0 of the 120" in text and words in text and "instead of one is not shown to help" in text and "| int64 | 2 | most promising of 4 imagined results |" in text
 
 
 @sandboxed
