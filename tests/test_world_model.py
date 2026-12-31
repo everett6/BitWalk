@@ -1,7 +1,10 @@
+import ast
+import json
 import random
 import sys
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import sympy
@@ -10,11 +13,13 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import bench_world_model as bench  # noqa: E402
 import worlds  # noqa: E402
+from meanings import solution  # noqa: E402
 from worlds import COLUMNS, WORLDS, draw_task, tasks  # noqa: E402
 
 from bitwalk import BitWalkWorldModel, LearnedBitWalkFSQ  # noqa: E402
 from bitwalk.thinking_core import State  # noqa: E402
 from bitwalk.verifiers import backend  # noqa: E402
+from bitwalk.world_model import Outcome  # noqa: E402
 
 sandboxed = pytest.mark.skipif(backend() is None, reason="needs bubblewrap or Docker")
 FSQ = LearnedBitWalkFSQ(8)
@@ -145,13 +150,98 @@ def test_every_part_learns_and_the_targets_do_not(snap):
     kinds, numbers = torch.tensor([[0, 1]] * 4), torch.tensor([[3, 2]] * 4)
     asked = []
     yes = torch.tensor([True, False, True, False])
-    judge = lambda k, a, b: asked.append((k, a, b)) or (encode([f"{k}?{i}" for i in range(4)]), yes, yes)  # noqa: E731
+    judge = lambda k, a, b: asked.append((k, a, b)) or Outcome(encode([f"{k}?{i}" for i in range(4)]), yes, yes, yes)  # noqa: E731
     parts = m.loss(states, kinds, numbers, torch.tensor([2, 1, 2, 1]), torch.tensor([2, 1, 2, 1]), judge, encode(list("abcd")).v)
     assert [k for k, *_ in asked] == [0, 1] and all(m.allowed[a, b].all() for _, a, b in asked)
     sum(parts.values()).backward()
     for part in (m.core.layers[0].mlp[1], m.kind, m.digits, m.choose[0], m.value.net[0], m.bus.to_lane, m.left):
         assert part.weight.grad.isfinite().all() and part.weight.grad.abs().sum() > 0
     assert all(s.v.grad is None and s.bits.grad is None for s in states)
+
+
+def losses(outcome: Outcome) -> dict:
+    """The loss of four one-step tasks whose other operation has this outcome; everything random is the same each time."""
+    m = model("lists")
+    torch.manual_seed(1)
+    ones = torch.ones(4, dtype=torch.long)
+    parts = m.loss([encode(list("abcd")), encode(list("efgh"))], ones[:, None] * 0, ones[:, None], ones, ones, lambda *_: outcome, encode(list("wxyz")).v)
+    return {k: v.item() for k, v in parts.items()}
+
+
+def test_nothing_about_a_held_out_state_reaches_the_loss():
+    yes, none = torch.ones(4, dtype=torch.bool), torch.zeros(4, dtype=torch.bool)
+    row = lambda i: torch.arange(4) == i  # noqa: E731
+    base = Outcome(encode(list("ijkl")), yes, ~row(2), none)  # task 2's result is held out
+    assert losses(base._replace(reachable=row(2))) == losses(base)
+    assert losses(base._replace(state=encode(list("ij?l")))) == losses(base)
+    # The same changes do matter for a result that training may use ...
+    assert losses(base._replace(reachable=row(1)))["value"] != losses(base)["value"]
+    assert losses(base._replace(state=encode(list("i?kl"))))["predict"] != losses(base)["predict"]
+    # ... and an impossible operation is a bad choice, not a held-out one, whatever the other two answers say.
+    impossible = Outcome(base.state, ~row(1), yes, none)
+    assert losses(impossible) == losses(impossible._replace(permitted=~row(1))) == losses(impossible._replace(reachable=row(1)))
+    assert losses(impossible)["value"] != losses(base)["value"]
+
+
+def test_training_never_asks_about_a_held_out_state(monkeypatch):
+    world, asked = WORLDS["lists"], []
+    held = worlds.reserve(world, [t for c in COLUMNS for t in tasks(world, c, 200)])
+    real = type(world).reachable
+    monkeypatch.setattr(type(world), "reachable", lambda self, task, state, left: asked.append(state) or real(self, task, state, left))
+    bench.train("x", world, encode, model("lists"), bench.CORES["int64"], 3, 64, 0, held)
+    assert len(asked) > 50 and not any(world.hidden(a, held) for a in asked)
+
+
+class Listener(BitWalkWorldModel):
+    """Notes how many steps are left whenever a state is judged or continued."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.judged, self.continued = [], []
+
+    def promising(self, v, message, left):
+        self.judged.append(left.tolist())
+        return super().promising(v, message, left)
+
+    def propose(self, v, message, left):
+        self.continued.append(left.tolist())
+        return super().propose(v, message, left)
+
+
+def listener() -> Listener:
+    torch.manual_seed(0)
+    return Listener(torch.randn(50, 32), bench.allowed(WORLDS["lists"]), registers=2, d=64, layers=2, hidden=64)
+
+
+def test_every_successor_is_judged_with_the_steps_really_left():
+    v, two = encode(["a", "b"]).v, torch.tensor([3, 1])
+    m = listener()
+    m.plan(v, m.message(v, None), two, two, width=2)  # the second task has a single step, so only its first level counts
+    assert [x[0] for x in m.judged] == [2, 1, 0] and m.judged[0][2:] == [0, 0]
+    assert [x[0] for x in m.continued] == [3, 2, 1] and m.continued[0][1] == 1
+    with pytest.raises(ValueError, match="depth"):
+        m.plan(v, m.message(v, None), two, two + 1)
+    yes, one = torch.ones(2, dtype=torch.bool), torch.ones(2, 1, dtype=torch.long)
+    m = listener()
+    m.loss([encode(["a", "b"]), encode(["c", "d"])], one * 0, one, one[:, 0], two, lambda *_: Outcome(encode(["e", "f"]), yes, yes, yes))
+    assert m.judged == [[2, 0], [2, 0]] and m.continued[0] == [3, 1]
+
+
+@sandboxed
+@pytest.mark.parametrize("mode", bench.MODES)
+def test_the_last_operation_is_judged_with_zero_steps_left(mode):
+    world, m = WORLDS["lists"], listener()
+    rows = [worlds.Task([(3, 1, 2), (1, 2, 3)], [("sort", 0)], 1), worlds.Task([(5, 4, 6), (6, 4, 5)], [("reverse", 0)], 1)]
+    result = bench.play(world, encode, m, rows, mode)
+    assert m.judged and all(x == 0 for row in m.judged for x in row) and all(x == 1 for row in m.continued for x in row)
+    assert result["runs"] == [4 if mode == "run all" else 1] * 2
+
+
+def test_with_zero_steps_left_only_the_goal_is_good():
+    equations, lists = WORLDS["equations"], WORLDS["lists"]
+    assert equations.reachable(None, ((), 6), 0) and not equations.reachable(None, ((("*", 2),), 12), 0)
+    task = worlds.Task([(3, 1), (1, 3)], [("sort", 0)], 1)
+    assert lists.reachable(task, (1, 3), 0) and not lists.reachable(task, (3, 1), 0)
 
 
 # ---------------------------------------------------------------- the loop
@@ -191,9 +281,9 @@ class Fake(BitWalkWorldModel):
         return encode([self.code(m if self.good else None) for m in made])
 
     def promising(self, v, message, left):
-        """Sees a mistake only ``blind_after`` steps before the end."""
+        """Sees a mistake only when fewer than ``blind_after`` steps are left."""
         states = [self.state.get(self.key(x)) or (((),) * 9, 0) for x in v]
-        return torch.tensor([9.0 if len(s[0]) <= n - 1 or n > self.blind_after else -9.0 for s, n in zip(states, left.tolist())])
+        return torch.tensor([9.0 if len(s[0]) <= n or n >= self.blind_after else -9.0 for s, n in zip(states, left.tolist())])
 
 
 def test_a_perfect_predictor_solves_everything_and_a_wrong_one_is_always_caught(monkeypatch):
@@ -235,7 +325,7 @@ def test_it_learns_tasks_by_heart():
     torch.manual_seed(5)
     world, rng, m = WORLDS["lists"], random.Random(5), model("lists")
     rows = [draw_task(world, rng, "train") for _ in range(8)]
-    bench.train("by heart", world, encode, m, bench.CORES["int64"], 400, 8, 5, fixed=rows)
+    bench.train("by heart", world, encode, m, bench.CORES["int64"], 400, 8, 5, frozenset(), fixed=rows)
     m.eval()
     assert all(sum(bench.play(world, encode, m, rows, mode)["solved"]) >= 7 for mode in bench.MODES)
 
@@ -250,3 +340,68 @@ def test_the_report_needs_three_clear_seeds():
         results = {f"equations | int64 | {s}": result(low, x, x) for s, x in enumerate((high, high, last))}
         text = bench.report({"args": {"seeds": 3, "n_eval": 100, "steps": 1, "batch": 1}, "results": results, "parameters": 1, "solutions": 9})
         assert words in text and "instead of one is not shown to help" in text and "| int64 | 2 | most promising of 4 imagined results |" in text
+
+
+@sandboxed
+def test_main_keeps_every_test_state_out_of_every_training(monkeypatch, tmp_path):
+    """The real ``main`` and the real ``train``; only the LLM and its codecs are stand-ins."""
+    n, seeds = 150, 2
+    held = {w: worlds.reserve(world, [t for c in COLUMNS for t in tasks(world, c, n)]) for w, world in WORLDS.items()}
+    trainings, texts = [], []
+    now = {"world": None}
+
+    class Stub:
+        lab = SimpleNamespace(embed=SimpleNamespace(weight=torch.randn(50, 32)))
+        arms = {k: SimpleNamespace(registers=2) for k in ("equations", "equations free", "lists")}
+
+        def __init__(self, *_):
+            pass
+
+        def train_lists(self, steps, batch, balance, reserved):
+            trainings.append(("lists codec", "lists", reserved))
+            return SimpleNamespace(state_dict=dict), []
+
+        def train_text(self, name, steps, batch, reserved):
+            trainings.append((f"{name} text", name, reserved))
+            return [{"seconds": 0}]
+
+        def encoder(self, codec):
+            return lambda x: (texts.extend((now["world"], t) for t in x) if now["world"] else None) or encode(x)
+
+        def reader(self, name, codec):
+            known = [world.text(t.states[0]) for world in [WORLDS["lists"]] for t in tasks(world, "new", n)]
+            return lambda v: known if len(v) == n else [""] * len(v)
+
+        use = lambda self, name: None  # noqa: E731
+        lora = dict
+        load = lambda self, name, file: None  # noqa: E731
+        write = lambda self, tag, soft, asked: [""] * len(asked)  # noqa: E731
+        ask = lambda self, world, rows: [""] * len(rows)  # noqa: E731
+
+    real = bench.train
+
+    def train(key, world, encode, model, core, steps, batch, seed, reserved):
+        now["world"] = key.split(" | ")[0]
+        trainings.append((key, now["world"], reserved))
+        try:
+            return real(key, world, encode, model, core, steps, batch, seed, reserved)
+        finally:
+            now["world"] = None
+
+    small = lambda *args, **kw: BitWalkWorldModel(*args, d=64, layers=1, hidden=64, **kw)  # noqa: E731
+    checks = tmp_path / "checks.json"
+    checks.write_text(json.dumps({"gate": {"passed": True, "registers": 2, "file": "arm1.pt"}}))
+    monkeypatch.setattr(bench, "ROOT", tmp_path)
+    monkeypatch.setattr(bench, "Setup", Stub)
+    monkeypatch.setattr(bench, "BitWalkWorldModel", small)
+    monkeypatch.setattr(bench, "train", train)
+    argv = ["x", "--checks", str(checks), "--out", str(tmp_path / "out"), "--n_eval", str(n), "--steps", "4", "--batch", "64", "--seeds", str(seeds)]
+    monkeypatch.setattr(sys, "argv", argv)
+    bench.main()
+
+    expected = {f"{w} | {c} | {s}" for w in WORLDS for c in bench.cores(w) for s in range(seeds)} | {"lists codec", "lists text", "equations text"}
+    assert {name for name, *_ in trainings} == expected and len(trainings) == len(expected)
+    assert all(reserved == held[w] for _, w, reserved in trainings)
+    shown = {w: {WORLDS[w].key(ast.literal_eval(t)) if w == "lists" else solution(t) for v, t in texts if v == w} for w in WORLDS}
+    assert len(shown["lists"]) > 300 and len(shown["equations"]) > 10
+    assert not any(shown[w] & held[w] for w in WORLDS)

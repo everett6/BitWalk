@@ -140,7 +140,8 @@ equations the number of operations left is the answer, and a test compares it wi
 operation is the one in the written solution.
 
 Training and test never share a state. Equations are split by their solution, because every step keeps it. For lists, every state on
-the way of every test task is reserved. Two limits: the equations have only 30 possible solutions, 9 of them for the test, and the
+the way of every test task is reserved. Training also tries operations that are not in the written solution; if the result is held
+out, neither the predictor nor the judge learns anything from it. Two limits: the equations have only 30 possible solutions, 9 of them for the test, and the
 semantic codec did see other equations with those 9.
 
 The prediction is inspired by JEPA: predict the representation of what comes next, not its text. It is not a JEPA, because the
@@ -157,6 +158,8 @@ seeds). They show that the parts can learn, not that they generalise:
 | The same, lists | 8, 8, 8 | 8, 7, 6 | 8, 8, 6 |
 | Predictor also trained on other operations, 400 steps instead of 250, equations | 8, 8, 8 | 5, 7, 8 | 6, 7, 6 |
 | The same, lists | 8, 8, 8 | 8, 8, 8 | 8, 8, 8 |
+| Judge no longer learns from held-out states and is told the steps really left, equations | 8, 8, 8 | 6, 7, 8 | 6, 7, 7 |
+| The same, lists | 8, 8, 8 | 6, 8, 7 | 7, 8, 7 |
 
 **So far imagining has never beaten the likeliest operation**, and on equations it was worse. Tasks learned by heart leave no room to
 be better than 8 of 8; only the test on new tasks can answer the question.

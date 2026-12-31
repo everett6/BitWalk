@@ -31,7 +31,7 @@ from worlds import COLUMNS, WORLDS, Task, draw_task, reserve, tasks  # noqa: E40
 from bitwalk.fsq_language import bit_usage_loss  # noqa: E402
 from bitwalk.semantic_codec import SemanticCodec  # noqa: E402
 from bitwalk.thinking_core import State  # noqa: E402
-from bitwalk.world_model import BitWalkWorldModel  # noqa: E402
+from bitwalk.world_model import BitWalkWorldModel, Outcome  # noqa: E402
 
 LISTS, PLAN = "\nList: ", "\nOperations: "
 Encode = Callable[[list[str]], State]
@@ -63,7 +63,7 @@ def goals(world, rows: list[Task], encode: Encode, talk: bool) -> Tensor | None:
 
 
 def train(name: str, world, encode: Encode, model: BitWalkWorldModel, core: Core, steps: int, batch: int, seed: int,
-          reserved: frozenset = frozenset(), fixed: list[Task] | None = None) -> list[dict]:  # fmt: skip
+          reserved: frozenset, fixed: list[Task] | None = None) -> list[dict]:  # fmt: skip
     """No training task touches a ``reserved`` state. ``fixed`` tasks are learned by heart, to see whether the model can learn at all."""
     rng, device = random.Random(f"world {seed}"), model.allowed.device  # every core of a seed sees the same tasks
 
@@ -77,12 +77,14 @@ def train(name: str, world, encode: Encode, model: BitWalkWorldModel, core: Core
         numbers = torch.tensor([[n for _, n in ops] for ops in padded], device=device)
         length, budget = (torch.tensor(x, device=device) for x in ([len(t.operations) for t in rows], [t.budget for t in rows]))
 
-        def run(k: int, a: Tensor, b: Tensor) -> tuple[State, Tensor, Tensor]:
+        def run(k: int, a: Tensor, b: Tensor) -> Outcome:
             made = [world.after(t.states[k], (world.kinds[i], n)) if k < len(t.operations) else None for t, i, n in zip(rows, a.tolist(), b.tolist())]
-            good = [m is not None and world.reachable(t, m, t.budget - k - 1) for t, m in zip(rows, made)]
-            known = [m is not None and not world.hidden(m, reserved) for m in made]
-            real = encode([world.text(m if ok else t.states[0]) for t, m, ok in zip(rows, made, known)])
-            return real, torch.tensor(known, device=device), torch.tensor(good, device=device)
+            valid = [m is not None for m in made]
+            permitted = [m is not None and not world.hidden(m, reserved) for m in made]
+            # A held-out result is neither encoded nor searched from.
+            good = [ok and world.reachable(t, m, t.budget - k - 1) for t, m, ok in zip(rows, made, permitted)]
+            state = encode([world.text(m if ok else t.states[0]) for t, m, ok in zip(rows, made, permitted)])
+            return Outcome(state, *(torch.tensor(x, device=device) for x in (valid, permitted, good)))
 
         return sum(model.loss(states, kinds, numbers, length, budget, run, goals(world, rows, encode, core.talk), blind=core.blind).values())
 
@@ -102,7 +104,7 @@ def play(world, encode: Encode, model, rows: list[Task], mode: str, core: Core =
             break
         v = encode([world.text(now[i]) for i in active]).v
         message = model.message(v, None if goal is None else goal[active])
-        left = torch.tensor([rows[i].budget - k for i in active], device=v.device)
+        left = torch.tensor([rows[i].budget - k for i in active], device=v.device)  # from the real state now; one less after a step
         if mode == "plan":
             # As deep as the task can need: with the spare step a sequence would run on after the solution.
             kinds, numbers, state = model.plan(v, message, left, (left - world.spare).clamp(1, 3), width)
@@ -115,10 +117,10 @@ def play(world, encode: Encode, model, rows: list[Task], mode: str, core: Core =
             made = [world.run([now[i] for i in active], [c[j] for c in choices]) for j in range(width)]
             # A choice that cannot be run is encoded as the old state and then ruled out.
             real = [encode([world.text(now[i] if m is None else m) for i, m in zip(active, row)]).v for row in made]
-            score = torch.stack([model.promising(r, message, left) for r in real], 1)
+            score = torch.stack([model.promising(r, message, left - 1) for r in real], 1)
             score = score.masked_fill(torch.tensor([[m is None for m in row] for row in made], device=score.device).T, -torch.inf)
         else:
-            score = torch.stack([model.promising(s.v, message, left) for s in imagined], 1)
+            score = torch.stack([model.promising(s.v, message, left - 1) for s in imagined], 1)
         best = score.argmax(1).tolist()
         after = [made[j][r] for r, j in enumerate(best)] if mode == "run all" else world.run([now[i] for i in active], [c[j] for c, j in zip(choices, best)])
         for i in active:
@@ -348,7 +350,7 @@ def main() -> None:
                 if key in results:
                     continue
                 torch.manual_seed(seed)
-                model = BitWalkWorldModel(setup.lab.embed.weight, allowed(world).cuda(), setup.arms[arm].registers, snap=core.snap)
+                model = BitWalkWorldModel(setup.lab.embed.weight, allowed(world).to(setup.lab.embed.weight.device), setup.arms[arm].registers, snap=core.snap)
                 record["parameters"] = param_count(p for n, p in model.named_parameters() if not n.startswith(("core.encode", "core.decode")))
                 logs[key] = train(key, world, encode, model, core, args.steps, args.batch, seed, reserved[name])
                 torch.save(model.state_dict(), folder / f"{key.replace(' | ', '_').replace(' ', '_')}.pt")
