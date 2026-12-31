@@ -125,24 +125,40 @@ def create_app(harness: BitWalkAgentHarness) -> FastAPI:
     return app
 
 
-def main() -> None:
+def load(checkpoint: str, native: bool = True) -> BitWalkAgentHarness:
+    """The trained harness on the GPU. ``native`` writes replies with the C++ engine."""
     import torch
-    import uvicorn
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", default="checkpoints/harness_coding/harness.pt", help="made by scripts/bench_harness_coding.py")
-    parser.add_argument("--port", type=int, default=8000)
-    args = parser.parse_args()
-    state = torch.load(args.checkpoint, map_location="cpu")
+    state = torch.load(checkpoint, map_location="cpu")
     tokenizer = AutoTokenizer.from_pretrained(state["model_id"], local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(state["model_id"], dtype=torch.bfloat16, local_files_only=True).to("cuda")
     model = get_peft_model(model, LoraConfig(r=16, lora_alpha=32, target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM"), adapter_name="harness")
     model.load_state_dict(state["lora"], strict=False)
-    harness = BitWalkAgentHarness(model.eval(), tokenizer)
+    model.eval()
+    if native:
+        from .engine import NativeEngine
+
+        model = model.merge_and_unload()
+        engine = NativeEngine(model)
+        del model.get_decoder().layers[:]  # the engine has its own copy
+    harness = BitWalkAgentHarness(model, tokenizer)
     harness.load_state_dict(state["memory"])
-    uvicorn.run(create_app(harness), host="127.0.0.1", port=args.port)
+    if native:
+        harness.engine = engine
+    return harness
+
+
+def main() -> None:
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", default="checkpoints/harness_coding/harness.pt", help="made by scripts/bench_harness_coding.py")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--python", action="store_true", help="use transformers instead of the C++ engine")
+    args = parser.parse_args()
+    uvicorn.run(create_app(load(args.checkpoint, not args.python)), host="127.0.0.1", port=args.port)
 
 
 if __name__ == "__main__":

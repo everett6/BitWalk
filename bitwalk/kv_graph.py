@@ -56,16 +56,20 @@ class KVNodeGraph(nn.Module):
         for start in range(0, ids.shape[1], chunk):
             x = ids[:, start : start + chunk]
             position = torch.arange(begin + start, begin + start + x.shape[1], device=ids.device)[None]
-            out = body(input_ids=x, position_ids=position, use_cache=True, output_attentions=by_attention)
-            kv = torch.stack([torch.stack([layer.keys, layer.values], 1) for layer in out.past_key_values.layers], 1)
-            kv = kv.permute(0, 4, 1, 2, 3, 5)  # tokens first
+            if native := getattr(body, "read", None):  # the C++ engine
+                hidden, kv = native(x, begin + start)
+            else:
+                out = body(input_ids=x, position_ids=position, use_cache=True, output_attentions=by_attention)
+                hidden = out.last_hidden_state
+                kv = torch.stack([torch.stack([layer.keys, layer.values], 1) for layer in out.past_key_values.layers], 1)
+                kv = kv.permute(0, 4, 1, 2, 3, 5)  # tokens first
             real = None if mask is None else mask[:, start : start + chunk]
             if by_attention:
                 if not out.attentions or out.attentions[0] is None:
                     raise ValueError('by_attention needs a model with attn_implementation="eager"')
                 score = heavy_hitters(out.attentions, real)
             else:
-                score = self.gate(out.last_hidden_state.float()).squeeze(-1)
+                score = self.gate(hidden.float()).squeeze(-1)
             if real is not None:
                 score = score.masked_fill(~real, -torch.inf)
             if soft:

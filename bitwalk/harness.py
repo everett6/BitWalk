@@ -68,6 +68,7 @@ class BitWalkAgentHarness(nn.Module):
         self.lm, self.tokenizer = [model], tokenizer  # in a list, so that the LLM is not a part of this module's state
         self.chunk, self.compress, self.at_random = chunk, compress, False
         self.memo: tuple | None = None  # (ids, what was kept of them) of the last turn
+        self.engine = None  # a NativeEngine writes the replies of the compressed agent faster
         weight = model.get_input_embeddings().weight
         self.graph = KVNodeGraph(model.config, k, edges=False)
         self.codec = RoPEBitWalkCodec(d, 32, halt=True)
@@ -90,7 +91,7 @@ class BitWalkAgentHarness(nn.Module):
 
     def old(self, ids: Tensor, soft: bool = False) -> tuple[Tensor, Tensor | None]:
         """Nodes of finished chunks. They never change, so outside training only the new chunks are read."""
-        body = self.lm[0].get_decoder()
+        body = self.engine or self.lm[0].get_decoder()
         if torch.is_grad_enabled():
             return self.graph.read(body, ids, self.chunk, soft, self.at_random)
         done, nodes = self.memo or (ids[:, :0], None)
@@ -129,10 +130,23 @@ class BitWalkAgentHarness(nn.Module):
         out = model(inputs_embeds=x, position_ids=where[None].to(ids.device), past_key_values=cache, attention_mask=mask, use_cache=True, logits_to_keep=keep)
         return out.logits, out.past_key_values, int(where[-1]) + 1
 
+    def write(self, ids: Tensor, done: Tensor, head: int, most: int) -> list[int]:
+        """``forward`` and the greedy loop, by the C++ engine."""
+        length = ids.shape[1]
+        cut = max(0, length - self.chunk) // self.chunk * self.chunk
+        head = min(head, cut)
+        x = self.lm[0].get_input_embeddings()(torch.cat([ids[:, :head], ids[:, cut:]], 1))
+        x = torch.cat([x, self.bridge(self.codec.encode(done)).to(x.dtype)], 1)
+        where = torch.cat([torch.arange(head), torch.arange(cut, length + 1)]).to(ids.device)
+        return self.engine.write(x, where, self.old(ids[:, :cut])[0] if cut else None, most, self.tokenizer.eos_token_id)
+
     @torch.no_grad()
     def generate(self, messages: list[dict], commands: list[str] = (), max_new: int = 256, tools: list[dict] | None = None) -> tuple[str, int, bool]:
         """Greedy reply, the length of the prompt in tokens, and whether the reply was cut off at ``max_new``."""
         ids, made = self.prompt(messages, tools), []
+        if self.engine and self.compress:
+            made = self.write(ids, self.pack(commands), self.head(messages), max_new)
+            return self.tokenizer.decode(made, skip_special_tokens=True), ids.shape[1], made[-1] != self.tokenizer.eos_token_id
         logits, cache, position = self(ids, self.pack(commands), head=self.head(messages))
         for _ in range(max_new):
             made.append(int(logits[0, -1].argmax()))

@@ -221,6 +221,18 @@ The server replaces the client's system prompt with its own and uses only the `b
 computer**, not in the sandbox of the benchmark, so keep its permission questions on. This 0.5B model is trained on small generated
 repositories only.
 
+The server writes its replies with a small C++ engine (`bitwalk/engine.cpp`), which needs `g++` and `ninja` and compiles itself at the
+first start (about 12 s). `--python` uses transformers instead. On an RTX 5070 that was 91 to 98% busy with another job:
+
+| Engine | Time per token | Time to the first token |
+|---|---:|---:|
+| Python | 16.1 ms | 252 ms |
+| Python, LoRA merged into the weights | 14.0 ms | 210 ms |
+| C++, LoRA merged into the weights | 7.4 ms | 203 ms |
+
+Python and C++ wrote the same reply to 35 of 35 prompts of 105 to 6,358 tokens. `scripts/bench_engine.py` compares the first and the
+last row; it has not been run on an idle GPU.
+
 ## Project layout
 
 | File in `bitwalk/` | What it does |
@@ -237,6 +249,7 @@ repositories only.
 | `kv_graph.py` | Long texts as a few picked key-value pairs per chunk, chosen by a learned gate or by the attention they get (H2O) |
 | `verifiers.py` | Exact rewards: programs in a sandbox (bubblewrap or Docker), maths with SymPy, Lean 4 proofs |
 | `harness.py`, `server.py` | A small coding agent, and a local server for OpenCode |
+| `engine.cpp`, `engine.py` | Writes the coding agent's replies in C++ |
 | `swarm.py` | Agents that exchange `int64` packets, and scores that push away from known answers |
 | `engram.py` | A lookup table in normal memory for stored facts |
 | `rubric_planner.py`, `steps.py` | Plans for texts that no rule can check |
@@ -722,6 +735,7 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_variable_halt.py    # ~50 min
 .venv/bin/python scripts/bench_open_ended_rubric.py --judge path/to/a/local/chat/model
 .venv/bin/python scripts/bench_harness_coding.py    # ~50 min, runs the agent in a bubblewrap sandbox
+.venv/bin/python scripts/bench_engine.py    # ~1 min, Python against C++
 .venv/bin/python scripts/bench_25d_stacked.py    # ~2.3 h
 .venv/bin/python scripts/bench_25d_stacked.py --small --out results/stacked_25d_small    # ~1.5 h
 .venv/bin/python scripts/bench_swarm_and_engram_llm.py    # ~1 h
