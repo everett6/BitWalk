@@ -10,6 +10,7 @@ from .kv_graph import KVNodeGraph
 from .latent_tree import BitWalkTreeReasoner, LatentValueHead, ThoughtQuantizerHead
 from .rubric_planner import RubricCritic
 from .rl import LatentBitWalkGRUProposer, ReplayGoals, evolve, grpo_rl_step
+from .semantic_codec import SemanticCodec
 from .stacked_25d import Stacked25DReasoner
 from .swarm import LatentAgentSwarm, LatentSwarmOrchestrator, SubtractiveMatrixGrader, SwarmRoPECodec
 from .thinking_core import BitWalkThinkingCore
@@ -33,6 +34,7 @@ __all__ = [
     "ReplayGoals",
     "RoPEBitWalkCodec",
     "RubricCritic",
+    "SemanticCodec",
     "SketchBridgeArchitect",
     "Stacked25DConnector",
     "Stacked25DReasoner",
