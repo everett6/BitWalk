@@ -232,15 +232,16 @@ def _grad_norm(params: list[torch.nn.Parameter]) -> float:
 
 
 def _step_multireg(v: tuple[int, ...], op: str) -> tuple[int, ...]:
-    r = len(v)
+    # No wrap-around: a ring of registers makes some operations merge states (A and C for even r, C for every r).
+    left, right = (0, *v[:-1]), (*v[1:], 0)
     if op == "A":
-        return tuple((v[j] + v[(j - 1) % r] + 3) % 97 for j in range(r))
+        return tuple((x + n + 3) % 97 for x, n in zip(v, left))
     if op == "B":
-        return tuple((v[j] * 2 + v[(j + 1) % r] + 1) % 97 for j in range(r))
+        return tuple((x * 2 + n + 1) % 97 for x, n in zip(v, right))
     if op == "C":
-        return tuple((v[j] - v[(j - 1) % r] - 5) % 97 for j in range(r))
+        return tuple((x - n - 5) % 97 for x, n in zip(v, left))
     if op == "D":
-        return tuple((v[j] * 3 + v[(j + 1) % r]) % 97 for j in range(r))
+        return tuple((x * 3 + n) % 97 for x, n in zip(v, right))
     raise ValueError(f"Unknown op {op!r}")
 
 

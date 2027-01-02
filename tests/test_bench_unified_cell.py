@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import random
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
+import sympy
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
@@ -243,6 +245,24 @@ def test_s5_and_multireg_tasks_verifiers_and_probes():
     for task, n_regs in [("s5", 2), ("multireg", 3)]:
         sp = buc.build_splits(20, n_val=10, task=task, n_regs=n_regs)
         assert {p for p, _ in sp["validation"]}.isdisjoint({p for p, _ in sp["in_dist"]})
+
+
+@pytest.mark.parametrize("r", [2, 3, 4, 5, 10, 48])
+@pytest.mark.parametrize("op", sorted(buc.OPS))
+def test_multireg_ops_never_merge_two_states(op, r):
+    # An affine map mod 97 is one-to-one exactly when its linear part has a nonzero determinant mod 97.
+    base = buc._step_multireg((0,) * r, op)
+    cols = [buc._step_multireg(tuple(int(i == j) for i in range(r)), op) for j in range(r)]
+    linear = sympy.Matrix(r, r, lambda i, j: (cols[j][i] - base[i]) % 97)
+    assert linear.det() % 97 != 0
+
+
+def test_multireg_unseen_pairs_have_no_common_answer():
+    rng = random.Random(0)
+    answers = Counter(
+        buc.sample_program(rng, 2, 4, unseen_pair=True, task="multireg", n_regs=2)[1] for _ in range(3000)
+    )
+    assert answers.most_common(1)[0][1] < 30  # under 1%
 
 
 def test_fit_depth_scaling_and_cosine_lr():
