@@ -6,6 +6,7 @@
 > - **Research & design only.** No models were trained, no GPU jobs were launched, no CUDA benchmarks were run, no repository files or checkpoints were modified, and the independent preregistered **Version 2** one-step experiment was **never read, altered, or cited as evidence** for this architecture.
 > - **Semantic codec gate:** Remains **CLOSED** (`results/semantic_codec.md`: `91.4%` new equations, `16.8%` unseen wordings, `9.0%` 6-ops; `4k` ablations locked at `erank ≈ 12.0–13.0/256`).
 > - **Claim labels used throughout:** `[PROOF]` (follows deductively from stated definitions/assumptions), `[ASSUMPTION]` (unproven precondition required for a proof or design), `[ENGINEERING GUARANTEE]` (holds by construction / type / kernel / bound check), `[HYPOTHESIS]` (testable empirical claim), `[UNVERIFIED]` (not publicly disclosed or unmeasured).
+> - **Mathematics corrected on 2027-01-01.** Full statements: [BITWALK_MATHEMATICAL_FOUNDATIONS.md](BITWALK_MATHEMATICAL_FOUNDATIONS.md). List of errors: [BITWALK_PROOF_AUDIT.md](BITWALK_PROOF_AUDIT.md).
 > - **Central epistemic rule:** Nothing in this document proves that the Unified Recurrent Transformer improves reasoning. Proofs establish **validity, causality, conditional invariance, error/margin bounds, and termination**—nothing more.
 
 ---
@@ -194,16 +195,16 @@ def unified_cell(H, C, B_codes, H0, mask_causal, params, k_step, K_min=1, K_max=
 **Theorem 1 (Type & Dimension Closure).** Assume:
 1. $H^{(0)} \in \mathbb{R}^{n \times d}$, $C^{(0)} \in \mathbb{R}^{n \times m_c \times d_w}$, $B^{(0)} \in \mathcal{B}$, finite weights $\theta$, and `eps > 0` in all `RMSNorm`/`LayerNorm`.
 2. Projection dimensions match: $W_M, W_{M_0} \in \mathbb{R}^{d_w \times d}$, $W_r \in \mathbb{R}^{d_w \times d_{\text{code}}}$, $W_q \in \mathbb{R}^{64 \times d_w}$, $W_K, W_V \in \mathbb{R}^{d \times d_w}$, $W_O \in \mathbb{R}^{d \times d}$.
-3. `exact_rope_embed` runs in FP32 with $d_{\text{code}}$ even, $T_s = 32$, $4 T_s \le 2 d_{\text{code}}$.
+3. `exact_rope_embed` runs in FP32 with $d_{\text{code}}$ even, $T_s = 32$, and $4 T_s \le d_{\text{code}}$, or $4 T_s \le 2 d_{\text{code}}$ with $T_s \mid d_{\text{code}}$ (the guard in `codec.py`).
 
 *Proof (by step tracing):*
 - Step 1 maps $\mathbb{R}^{n\times d} \to \mathbb{R}^{n\times d}$ (no NaN because `RMSNorm` denominator $\ge \sqrt{\varepsilon} > 0$, attention softmax over non-empty causal prefix $\{1,\dots,i\}$ is well-defined).
 - Step 2 maps `int64` $\to$ `{0,1}^{64}` $\to$ $\mathbb{R}^{d_{\text{code}}}$ (finite, unit norm: $\|\operatorname{Enc}(b)\|_2 = 1$ `[PROOF: sum of 32 orthogonal norm-1/√32 vectors]`) $\to$ $\mathbb{R}^{n \times m_b \times d_w}$. Notice **no arithmetic mixes raw `int64` bits with floats**; all continuous/discrete crossings go strictly through `Enc: B -> R^{d_code}` and `Q: R^{64} -> B`.
-- Step 3 produces finite $C^{(k+1)} \in \mathbb{R}^{n \times m_c \times d_w}$ (norm bounded by `RMSNorm`: $\|C_{w,i}^{(k+1)}\|_2 \le \sqrt{d_w}\|\gamma_C\|_\infty$) and $z^{(k+1)} \in \mathbb{R}^{n \times m_b \times 64}$ (finite because `LN` bounds $\|s\|/\sigma$), mapped by $Q$ to $\{0,1\}^{64}$ $\cong$ `int64`.
+- Step 3 produces finite $C^{(k+1)} \in \mathbb{R}^{n \times m_c \times d_w}$ (norm bounded by `RMSNorm`: $\|C_{w,i}^{(k+1)}\|_2 \le \sqrt{d_w}\|\gamma_C\|_\infty$) and $z^{(k+1)} \in \mathbb{R}^{n \times m_b \times 64}$ (finite because `RMSNorm` bounds the input of $W_q$, which also has a bias), mapped by $Q$ to $\{0,1\}^{64}$ $\cong$ `int64`.
 - Step 6 maps $(U_i \in \mathbb{R}^{(m_b+m_c)\times d_w}, \widetilde{H}_i \in \mathbb{R}^d) \to \mathbb{R}^d$.
-- By induction on $k$, $Z^{(k)} \in \mathcal{Z}$ with finite entries for all $k \ge 0$. $\square$
+- By induction on $k$, $Z^{(k)} \in \mathcal{Z}$ with finite entries for all $k \ge 0$. $\square$ *(Over the real numbers. In floating point, entries can overflow, and a NaN logit silently gives bit 0.)*
 
-*Numerical caveat `[ENGINEERING GUARANTEE]`:* In `BF16`, `eps=1e-6` underflows if squared elements are $< 2^{-126}$ or `exp(logits)` overflows above `88.7`; `Enc`, `Q`, `RMSNorm`, and `softmax` must accumulate in `FP32` (matching `bitwalk/codec.py:78,101` and `fsq_language.py:98`).
+*Numerical caveat `[ENGINEERING GUARANTEE]`:* `eps=1e-6` does **not** underflow in `BF16`, which has the exponent range of `FP32`. The problem is its 8-bit precision: in a running sum, terms below about $2^{-8}$ of the total are lost. `exp` overflows above `88.7` in both; `Enc`, `Q`, `RMSNorm`, and `softmax` must accumulate in `FP32` (matching `bitwalk/codec.py:78,105` and `fsq_language.py:98`).
 
 ### 4.B Discrete-State Validity `[PROOF]`
 **Theorem 2 (Valid-State Invariant).** Let $\mathcal{B} \subseteq \{0,1\}^{m_b \times 64}$ be a non-empty valid state set equipped with a retraction (projection) $\Pi_{\mathcal{B}}: \{0,1\}^{m_b \times 64} \to \mathcal{B}$ satisfying $\Pi_{\mathcal{B}}(b) = b$ for all $b \in \mathcal{B}$. If $B^{(0)} \in \mathcal{B}$ and every discrete update outputs $B^{(k+1)} = \Pi_{\mathcal{B}}(Q(z^{(k+1)}))$, then $B^{(k)} \in \mathcal{B}$ for all $k \ge 0$.
@@ -249,13 +250,13 @@ Assume $X = (x_1,\dots,x_n)$ and $X' = (x_1,\dots,x_i, x'_{i+1},\dots,x'_n)$ agr
 Consider the residual update $z^{(k+1)} = z^{(k)} + \alpha G_\theta(z^{(k)})$ (where $G_\theta$ is Lipschitz with constant $L_G$ on the state domain).
 - **Perturbation bound (forward):** Let $\delta^{(k)} = \tilde{z}^{(k)} - z^{(k)}$. Then:
   $$\|\delta^{(k+1)}\|_2 \le (1 + |\alpha| L_G)\,\|\delta^{(k)}\|_2 \implies \|\delta^{(K)}\|_2 \le (1 + |\alpha| L_G)^K \|\delta^{(0)}\|_2 \le e^{|\alpha| L_G K} \|\delta^{(0)}\|_2.$$
-- **Contractive condition (fixed-point stability):** If $J_k = I + \alpha \frac{\partial G_\theta}{\partial z}\big|_{z^{(k)}}$ has spectral norm $\|J_k\|_2 \le \rho < 1$, perturbations decay exponentially ($\|\delta^{(K)}\|_2 \le \rho^K \|\delta^{(0)}\|_2$). **Crucial warning:** In `RMSNorm`-wrapped blocks, $\operatorname{RMSNorm}$ guarantees **bounded forward norm** ($\|z^{(k)}\|_2 = \sqrt{d}\,\|\gamma\|_\infty$), **NOT** bounded Jacobian! In fact, near zero $\|x\| \to 0$, the Jacobian of $\operatorname{RMSNorm}$ scales as $O(1/\|x\|)$ (exploding gradients even when outputs are bounded!).
+- **Contractive condition (fixed-point stability):** If $J_k = I + \alpha \frac{\partial G_\theta}{\partial z}\big|_{z^{(k)}}$ has spectral norm $\|J_k\|_2 \le \rho < 1$, perturbations decay exponentially ($\|\delta^{(K)}\|_2 \le \rho^K \|\delta^{(0)}\|_2$). **Crucial warning:** In `RMSNorm`-wrapped blocks, $\operatorname{RMSNorm}$ guarantees **bounded forward norm** ($\|z^{(k)}\|_2 \le \sqrt{d}\,\|\gamma\|_\infty$), **NOT** a small Jacobian. Its norm is at most $\|\gamma\|_\infty / \sqrt{\|x\|^2/d + \varepsilon} \le \|\gamma\|_\infty/\sqrt{\varepsilon}$. It grows like $\sqrt{d}/\|x\|$ while $\|x\| \gg \sqrt{d\varepsilon}$, then levels off at the finite value $1000\,\|\gamma\|_\infty$ for $\varepsilon = 10^{-6}$, reached at $x = 0$. It does not diverge.
 - **Backward gradient bound (shared weights $\theta$):**
   $$\frac{\partial \mathcal{L}}{\partial z^{(0)}} = \frac{\partial \mathcal{L}}{\partial z^{(K)}} \prod_{k=0}^{K-1} J_k, \qquad \left\|\frac{\partial \mathcal{L}}{\partial z^{(0)}}\right\|_2 \le \left(\prod_{k=0}^{K-1} \|J_k\|_2\right) \left\|\frac{\partial \mathcal{L}}{\partial z^{(K)}}\right\|_2$$
   - If $\|J_k\|_2 > 1$ across $K=28$ iterations (e.g. `1.15^28 = 50.1×`): **exploding gradients** (unless residual gate $|\alpha| \le c / K$ — e.g. DeepNet / Fixup-style $\alpha = O(1/\sqrt{2K})$ or learnable $\tanh(g)$ init near 0).
   - If $\|J_k\|_2 < 1$ across $K=28$ iterations (e.g. `0.8^28 = 0.0019×`): **vanishing gradients** — early iterations receive near-zero learning signal without **deep supervision** (loss applied at intermediate $k$)!
   - **Parameter-gradient sharing hazard:** $\frac{\partial \mathcal{L}}{\partial \theta} = \sum_{k=0}^{K-1} \frac{\partial \mathcal{L}}{\partial z^{(k+1)}} \frac{\partial F_\theta(z^{(k)})}{\partial \theta}$. Summed over $K=28$ steps, gradient variance grows while optimal step direction mixes early-iteration (parsing) and late-iteration (refinement) objectives—often requiring smaller LR and gradient clipping.
-- **Note on fixed points vs. algorithmic orbits:** Enforcing contraction $\|J_k\|_2 < 1$ globally *prevents* multi-step counting/traversal orbits (which must move between distinct states until `HALT`). Stability of *orbits* requires **Lyapunov-bounded trajectories** (`RMSNorm` + gated residual `g_c`), not global contraction!
+- **Note on fixed points vs. algorithmic orbits:** If the *same* map is applied at every step and is a global contraction, all paths approach one fixed point, which rules out counting or traversal orbits. With an input that changes per step this argument does not apply, but a contraction still forgets its starting state. Stability of *orbits* requires **Lyapunov-bounded trajectories** (`RMSNorm` + gated residual `g_c`), not global contraction!
 
 #### 2. Discrete Stream Stability `[PROOF + ASSUMPTION]`
 Discrete codes live on the finite hypercube $\{0,1\}^{64 m_b}$, so **state norm is identically bounded ($\|\operatorname{Enc}(B^{(k)})\|_2 = \sqrt{m_b}$) for all $k \to \infty$**. Explosion is impossible; instead, stability fails in two completely different ways:
@@ -265,20 +266,20 @@ Discrete codes live on the finite hypercube $\{0,1\}^{64 m_b}$, so **state norm 
 2. **Backward STE instability `[ASSUMPTION / Yin et al. ICLR 2019]`:**
    Let $\tilde{J}_k = \frac{\partial \tilde{z}^{(k+1)}}{\partial z^{(k)}}$ use surrogate derivative $\sigma'(z_j / \tau_b)$.
    - **Population descent requirement:** $\langle \mathbb{E}[\tilde{\nabla}\mathcal{L}(\theta)], \nabla \mathcal{L}_{\text{pop}}(\theta) \rangle > 0$.
-   - **Recurrent product amplification:** Over $K$ iterations, $\prod_{k=0}^{K-1} \tilde{J}_k$ compounds angular bias between the surrogate and true discrete dynamics. At $K=1\text{--}4$, coarse gradient typically stays aligned if `mean|z| ∈ [1.5, 4.0]`; at $K=28$ **without intermediate supervision**, $\sigma'(z) \in (0, 0.25]$ attenuates gradients by at most $(0.25)^{28} \approx 10^{-17}$ if passing purely through discrete paths!
-   - **Critical architectural consequence:** This is *mathematically why* the **continuous residual stream $(H^{(k)}, C^{(k)})$ must run in parallel with $B^{(k)}$** — it provides a $\Theta(1)$ Jacobian highway for gradients to survive $K=7\text{--}28$ while discrete registers snap cleanly forward!
+   - **Recurrent product amplification:** Over $K$ iterations, $\prod_{k=0}^{K-1} \tilde{J}_k$ compounds angular bias between the surrogate and true discrete dynamics. At $K=1\text{--}4$, coarse gradient typically stays aligned if `mean|z| ∈ [1.5, 4.0]`; at $K=28$ **without intermediate supervision**, $\sigma'(z) \in (0, 0.25]$ gives a factor of at most $(0.25)^{28} \approx 10^{-17}$ on purely discrete paths *if all other weights have unit gain*. The code also multiplies logits by 3, so one quantizer contributes up to $0.75$ times the gain of the layers around it.
+   - **Design motivation `[HYPOTHESIS]`:** This is a reason, not a proof, for letting the **continuous residual stream $(H^{(k)}, C^{(k)})$ run in parallel with $B^{(k)}$**: near the identity, its Jacobian can carry gradients over many loops.
 
 ### 4.E Exact Composition by Induction `[PROOF]`
 **Theorem 4 (Exact Algorithmic Homomorphism).** Let $\mathcal{S}$ be a discrete task state space, $\mathcal{O}$ an operation alphabet, $T: \mathcal{S}\times \mathcal{O} \to \mathcal{S}$ the true transition, and $E: \mathcal{S} \to \mathcal{B}$ an injective encoder ($\exists E^{-1}$ on $E(\mathcal{S})$). Assume:
 $$\text{(H1) Base:} \quad B^{(0)} = E(s_0) \qquad \text{(H2) Equivariance:} \quad \widehat{T}(E(s), o) = E(T(s, o)) \quad \forall s \in \mathcal{S},\, o \in \mathcal{O}$$
-where $\widehat{T}$ is the discrete transition induced by one step of $F_\theta$ (with operation $o_k$ extracted without error from $M$). Then for **every** sequence $(o_0, \dots, o_{K-1}) \in \mathcal{O}^K$ of **arbitrary length $K$**:
+where $\widehat{T}$ is the discrete transition induced by one step of $F_\theta$ (with operation $o_k$ extracted without error from $M$). **In the hybrid cell one step also depends on $C$, $H$ and earlier positions, so such a $\widehat{T}$ exists only if (H2) holds in every context that occurs** (Theorem 4 of the foundations). Then for **every** sequence $(o_0, \dots, o_{K-1}) \in \mathcal{O}^K$ of **arbitrary length $K$**:
 $$B^{(K)} = E\bigl(T(\cdots T(T(s_0, o_0), o_1)\cdots, o_{K-1})\bigr) \quad \text{and} \quad E^{-1}(B^{(K)}) = s_K.$$
 
 *Proof:* Base case $k=0$ holds by (H1). Inductive step: assume $B^{(k)} = E(s_k)$. Then by (H2), $B^{(k+1)} = \widehat{T}(B^{(k)}, o_k) = \widehat{T}(E(s_k), o_k) = E(T(s_k, o_k)) = E(s_{k+1})$. Applying $E^{-1}$ yields $s_K$. $\square$
 
 **Why high training accuracy does NOT imply (H2) `[CRITICAL CAVEAT]`:**
 1. Training only checks $\widehat{T}(E(s), o) = E(T(s, o))$ on an empirical subset $\mathcal{D}_{\text{train}} \subset \mathcal{S}\times\mathcal{O}$ of measure $\approx 0$ (never "$\forall s \in \mathcal{S}, o \in \mathcal{O}$").
-2. **Even 99.9% single-step accuracy decays exponentially:** $(0.999)^{28} = 97.2\%$, $(0.99)^{28} = 75.5\%$, $(0.95)^{28} = 23.8\%$.
+2. **Small step errors add up:** if each step fails with probability at most $p$, all $K$ steps are right with probability at least $1 - Kp$. Only if the steps are independent is it $(1-p)^K$: $(0.999)^{28} = 97.2\%$, $(0.99)^{28} = 75.5\%$, $(0.95)^{28} = 23.8\%$.
 3. **Hidden non-Markovian leakage via $C^{(k)}$ or $H^{(k)}$ breaks (H2):** If $\widehat{T}$ depends on continuous residue or prompt-position artifacts instead of *only* $(B^{(k)}, o_k)$, then compositions unseen in training shift off-manifold—the exact failure observed in LoopLM diagnostics ("depth without composition") and `semantic_codec` (`91.4%` new → `9.0%` 6-ops).
 4. Theorem 4 also requires **exact injectivity** of $E$ (no hash collisions on $\mathcal{S}$) and **exact readout of $o_k$** (which fails on unseen English wordings!).
 
@@ -288,13 +289,13 @@ $$B^{(K)} = E\bigl(T(\cdots T(T(s_0, o_0), o_1)\cdots, o_{K-1})\bigr) \quad \tex
 2. **Halting ≠ Correctness:** A learned confidence score $h_k = \sigma(g_\phi(Z^{(k)}))$ provides **zero guarantee** that $Z^{(k)}$ is correct when $h_k > \tau_{\text{halt}}$ (calibration error, shortcut halting, or overconfident OOD failure). Exact correctness at termination requires **either** (a) an external/exact state verifier $v(B^{(k)}, X) \in \{0,1\}$ (available only in verifiable domains like AST/arithmetic/puzzles), **or** (b) proof of Theorem 4's assumptions (unavailable for free-form language).
 
 ### 4.G Exploration and Pruning Guarantees `[PROOF]`
-**Theorem 6 (Safe Elimination Criterion).** Let $f^*(y) \in \mathbb{R}$ be the optimal achievable terminal score of any descendant reachable from hypothesis $y$ within the remaining $K_{\max} - k$ steps. Eliminating $y$ from candidate bank $\mathcal{E}$ is **provably safe** (cannot drop a strictly optimal trajectory) **only if at least one holds**:
+**Theorem 6 (Safe Elimination Criterion).** Let $f^*(y) \in \mathbb{R}$ be the optimal achievable terminal score of any descendant reachable from hypothesis $y$ within the remaining $K_{\max} - k$ steps. Eliminating $y$ from candidate bank $\mathcal{E}$ is **provably safe** (cannot drop a strictly optimal trajectory) **if at least one of these holds** (sufficient, not necessary):
 1. **Exact verification failure:** An exact verifier proves $y$ violates an irreversible hard constraint ($f^*(y) = -\infty$; e.g., deadlocked Sokoban push or invalid syntax prefix).
 2. **Exact state dominance (memoization):** $\exists y' \in \mathcal{E}_{\text{kept}}$ with identical Markov state $Z(y) = Z(y')$ (exact equality on $(H, C, B)$ — **note:** equality on $B$ alone is **NOT** sufficient if $C$ differs!) and cumulative path score $g(y') \ge g(y)$.
 3. **Admissible upper bound ($A^*$/branch-and-bound):** $\exists$ a provably admissible bound $U(y) \ge f^*(y)$ and a complete solution $y_{\text{best}}$ with $f(y_{\text{best}}) > U(y)$.
 
 **Corollary (Honest Label for Neural Pruning):** `[PROOF]`
-When $V_{\theta_{\text{val}}}(y)$ is a *learned* neural value head with unbounded worst-case error $\sup_y |V_\theta(y) - f^*(y)| = \infty$, **no admissible upper bound exists**. Likewise, **diversity-aware pruning** (maximizing $\text{score}(y) - \lambda\,\text{sim}(y, \text{kept})$) can provably discard the optimal candidate $y^\star$ if $y^\star$ sits close in distance $D$ to a slightly higher-scoring suboptimal neighbor! Therefore:
+When $V_{\theta_{\text{val}}}(y)$ is a *learned* value head without a proven error bound, **$V_\theta$ plus a margin is not known to be admissible**. Other admissible bounds may exist: with rewards at most $r_{\max}$, the constant $r_{\max}$ is one, though it prunes nothing. Likewise, **diversity-aware pruning** (maximizing $\text{score}(y) - \lambda\,\text{sim}(y, \text{kept})$) can provably discard the optimal candidate $y^\star$ if $y^\star$ sits close in distance $D$ to a slightly higher-scoring suboptimal neighbor! Therefore:
 - **Exact duplicate pruning (when $C$ is deterministic/shared and $B_i = B_j$)** and **hard-constraint verifier pruning** are **GUARANTEED safe** (under state-sufficiency assumption).
 - **Top-$k$ neural pruning, learned-value pruning, confidence pruning, and diversity-aware pruning** are strictly **HEURISTIC**.
 
@@ -405,7 +406,7 @@ $$D(z_i, z_j) = \lambda_b\,\frac{d_H(B_i, B_j)}{64 m_b} + \lambda_c\,\bigl(1 - \
 | **2. Diversity-aware pruning** | Greedy max of $V_\theta(z_i) - \lambda \max_{j \in S} (1 - D(z_i, z_j))$ | **Heuristic** | Can drop the *unique* optimal path if near a slightly higher-scored decoy |
 | **3. Dominance pruning** | Drop $i$ if $\exists j$: same Markov state $(B_j=B_i, C_j \approx C_i)$ & $g(j) \ge g(i)$ | **Safe iff** state is truly Markov-sufficient & exact equality | Dropping on $B_j=B_i$ alone is **unsafe** when $C_j \neq C_i$! |
 | **4. Exact-verifier pruning** | Drop $i$ if $v_{\text{hard}}(B_i, X) = \text{INVALID}$ (irreversible) | **Guaranteed Safe** `[PROOF]` | Requires sound, irreversible constraint checker (e.g., syntax/deadlock) |
-| **5. Admissible-bound pruning** | Drop $i$ if $U(z_i) < f(z_{\text{best}})$ where $U(z_i) \ge f^*(z_i)$ | **Guaranteed Safe** `[PROOF]` | **No admissible neural $U$ exists** without problem-specific analytic bound! |
+| **5. Admissible-bound pruning** | Drop $i$ if $U(z_i) < f(z_{\text{best}})$ where $U(z_i) \ge f^*(z_i)$ | **Guaranteed Safe** `[PROOF]` | A learned $U$ has no such guarantee without a proven error bound |
 
 **Cheap regeneration of discarded candidates:** In a deterministic discrete branching scheme (top-$G$ low-margin flips), you can reconstruct pruned children cheaply **only** by storing `(parent_id, flip_mask)` (`~16 B`) and recomputing the transition—cheaper in RAM than keeping full continuous $C$ tensors, though trading compute if backtracking is triggered.
 
@@ -672,7 +673,7 @@ Abandon the corresponding component immediately if **any** criterion triggers af
 | # | Question | Direct Answer |
 |---|---|---|
 | 1 | **Is the unified recurrent architecture mathematically well-defined?** | **Yes** `[PROOF]`, strictly under FP32 codec/quantizer boundaries, `RMSNorm`, and **causal-prefix (Topology 2) or token-sequential (Topology 4)** workspace scoping. **No** under sequence-global pooling during parallel NTP training. |
-| 2 | **Which properties can actually be proven?** | Type/dimension closure (Thm 1), syntactic discrete-state validity via $\Pi_{\mathcal{B}}$ (Thm 2), prefix causality (Thm 3), conditional continuous perturbation / discrete zero-error snapping bounds (Sec 4.D), exact composition *if* homomorphism (H2) holds (Thm 4), hard termination $\le K_{\max}$ (Thm 5), and safe pruning *only* under exact verification, full-state dominance, or admissible upper bounds (Thm 6). |
+| 2 | **Which properties can actually be proven?** *(details: foundations document)* | Type/dimension closure (Thm 1), syntactic discrete-state validity via $\Pi_{\mathcal{B}}$ (Thm 2), prefix causality (Thm 3), conditional continuous perturbation / discrete zero-error snapping bounds (Sec 4.D), exact composition *if* homomorphism (H2) holds (Thm 4), hard termination $\le K_{\max}$ (Thm 5), and safe pruning under exact verification, full-state dominance, or admissible upper bounds (Thm 6). |
 | 3 | **Which properties require experiments?** | Semantic correctness of $B^{(k)}$, `erank` preservation under STE, avoiding bypass ($\alpha \to 0$), true unseen-composition homomorphism, beating continuous Arm C, adaptive halting savings without accuracy loss, and value of exploration/pruning. |
 | 4 | **Is 28 effective layer applications a sensible initial target?** | **Yes**, as a **target effective depth** (`L_eff = 28` via `Design D` $K=2$ or `Design B` $K=7$). Not as 28 discrete quantization steps per token. |
 | 5 | **One unified cell × 28, or small micro-stack repeated?** | **Small 4-layer micro-stack repeated** (`Design D`: `10 + 4×2 + 10 = 28` for Qwen retrofit; `Design B`: `4×7 = 28` from scratch). Repeating 1 cell × 28 compounds BitWalk/STE overhead and bias 28×. |
@@ -723,8 +724,8 @@ $$a_{t,c} = \frac{1}{\sqrt{K}}\Bigl(\cos(\phi_{t,c}\omega_0),\,\dots,\,\cos(\phi
 1. For any $(t, c), (t', c')$, letting $m = (t - t') + (c - c') T_s \in \mathbb{Z}$:
    $$\langle a_{t,c}, a_{t',c'}\rangle = \begin{cases} (-1)^q & \text{if } m = 2Kq \;\;(q \in \mathbb{Z}), \\ 0 & \text{otherwise.} \end{cases}$$
 2. If $4T_s \le D = 2K$, all $4T_s$ atoms are **strictly orthonormal** ($\langle a_{t,c}, a_{t',c'}\rangle = \delta_{t,t'}\delta_{c,c'}$).
-3. If $T_s \mid D$ and $4T_s \le 2D = 4K$ (e.g., $D=64, T_s=32$), the **only** non-zero off-diagonal inner products occur at $t=t', |c-c'|=2$ with value **$-1$** (exact antipodes), so cross-step interference remains $0$ and matched-filter `argmax` remains exact.
-4. For $v = \frac{1}{\sqrt{T_s}}\sum_{t=1}^{T_s} a_{t, c_t} + \eta$ in the orthonormal case, `argmax` decoding recovers **every** symbol $c_1,\dots,c_{T_s}$ identically whenever $\|\eta\|_2 < \frac{1}{\sqrt{2T_s}}$ (`0.125` at $T_s = 32$).
+3. If $T_s \mid D$ and $4T_s \le 2D = 4K$, the **only** non-zero off-diagonal inner products occur at $t=t', |c-c'|=D/T_s$ (2 for $D=2T_s$, e.g. `64, 32`; **3 for $D=3T_s$**, e.g. `96, 32`; none for $D \ge 4T_s$) with value **$-1$** (exact antipodes), so cross-step interference remains $0$ and matched-filter `argmax` remains exact.
+4. For $v = \frac{1}{\sqrt{T_s}}\sum_{t=1}^{T_s} a_{t, c_t} + \eta$, in case 2 and in case 3, `argmax` decoding recovers **every** symbol $c_1,\dots,c_{T_s}$ identically whenever $\|\eta\|_2 < \frac{1}{\sqrt{2T_s}}$ (`0.125` at $T_s = 32$).
 
 *Proof:*
 By $\cos\alpha\cos\beta + \sin\alpha\sin\beta = \cos(\alpha - \beta)$,
@@ -734,8 +735,8 @@ $$\langle a_{t,c}, a_{t',c'}\rangle = \frac{1}{K}\sum_{k=0}^{K-1} \cos\!\left(\f
   $$2\sin\!\left(\frac{\pi m}{2K}\right)\sum_{k=0}^{K-1}\cos\!\left(\frac{\pi(k+\tfrac{1}{2})m}{K}\right) = \sum_{k=0}^{K-1}\!\left[\sin\!\left(\frac{\pi(k+1)m}{K}\right) - \sin\!\left(\frac{\pi k m}{K}\right)\right] = \sin(\pi m) - \sin(0) = 0.$$
   Dividing by $2K\sin(\frac{\pi m}{2K})$ yields $0$.
 - For part (2): $|m| \le (T_s - 1) + 3T_s = 4T_s - 1 < 2K$, so $m = 2Kq \iff m = 0 \iff (t=t', c=c')$ (since $|t - t'| < T_s$).
-- For part (3): $2K = 2T_s$ (when $4T_s = 2D$), so $|m| \le 4T_s - 1$ hits $2K$ only at $m = \pm 2T_s \iff (t=t', |c-c'|=2, q=\pm 1)$.
-- For part (4): for any $c' \neq c_t$, $\langle v, a_{t,c_t} - a_{t,c'}\rangle = \frac{1}{\sqrt{T_s}} + \langle \eta, a_{t,c_t} - a_{t,c'}\rangle \ge \frac{1}{\sqrt{T_s}} - \|\eta\|_2\|a_{t,c_t} - a_{t,c'}\|_2 = \frac{1}{\sqrt{T_s}} - \sqrt{2}\|\eta\|_2 > 0$ iff $\|\eta\|_2 < \frac{1}{\sqrt{2T_s}}$. $\square$
+- For part (3): $|m| \le 4T_s - 1 < 2D$, so only $m = \pm D$ is possible. $T_s \mid D$ and $|t-t'| < T_s$ force $t=t'$, hence $|c-c'| = D/T_s$.
+- For part (4): for any $c' \neq c_t$, $\langle v, a_{t,c_t} - a_{t,c'}\rangle = \frac{1}{\sqrt{T_s}} + \langle \eta, a_{t,c_t} - a_{t,c'}\rangle \ge \frac{1}{\sqrt{T_s}} - \|\eta\|_2\|a_{t,c_t} - a_{t,c'}\|_2 = \frac{1}{\sqrt{T_s}} - \sqrt{2}\|\eta\|_2 > 0$ if $\|\eta\|_2 < \frac{1}{\sqrt{2T_s}}$. An opposite atom starts $\frac{2}{\sqrt{T_s}}$ behind and moves by at most $2\|\eta\|_2$, so it allows more. $\square$
 
 **CPU Numerical Verification (`float64`, zero GPU):**
 | Config ($D, T_s$) | $4T_s$ | Max $\|\text{off-diag} \neq -1\|$ | Antipodal ($-1$) Entries | Matches `results/theorem1_snr.md`? |
@@ -751,7 +752,7 @@ $$\langle a_{t,c}, a_{t',c'}\rangle = \frac{1}{K}\sum_{k=0}^{K-1} \cos\!\left(\f
 ### B.1 `RMSNorm` Jacobian Derivation `[PROOF]`
 For $y(x) = \gamma \odot \frac{x}{r(x)}$ where $r(x) = \sqrt{\frac{1}{d}\|x\|_2^2 + \varepsilon}$ and $\hat{x} = \frac{x}{r(x)}$:
 $$\frac{\partial r}{\partial x} = \frac{x^\top}{d\,r(x)} = \frac{\hat{x}^\top}{d} \implies J_{\text{RMSNorm}}(x) = \operatorname{diag}\!\left(\frac{\gamma}{r(x)}\right)\!\left(I - \frac{1}{d}\hat{x}\hat{x}^\top\right).$$
-Since $I - \frac{1}{d}\hat{x}\hat{x}^\top$ is orthogonal-projection-like (eigenvalues in $[0, 1]$ when $\varepsilon \to 0$), $\|J_{\text{RMSNorm}}(x)\|_2 \le \frac{\|\gamma\|_\infty}{r(x)}$.
+Since $I - \frac{1}{d}\hat{x}\hat{x}^\top$ has eigenvalue $1$ on the $d-1$ directions orthogonal to $x$ and $\varepsilon/r(x)^2 \in (0,1]$ along $x$, for every $\varepsilon > 0$, $\|J_{\text{RMSNorm}}(x)\|_2 \le \frac{\|\gamma\|_\infty}{r(x)} \le \frac{\|\gamma\|_\infty}{\sqrt{\varepsilon}}$. The last bound is reached at $x=0$.
 
 **CPU Verification (exact analytic vs. central finite difference, `d=16`, `eps=1e-6`):**
 - `‖x‖/√d ≈ 1.00`: `r = 0.9185`, `‖J_ana − J_fd‖∞ = 2.92e-09`, **`σ_max(J) = 2.16`**.
@@ -761,19 +762,21 @@ Since $I - \frac{1}{d}\hat{x}\hat{x}^\top$ is orthogonal-projection-like (eigenv
 *Design consequence:* `RMSNorm` bounds **forward magnitude**, not **backward Lipschitz constant**. Residual streams entering `RMSNorm` must never collapse near zero norm (use residual skip `x + Δx`, never overwrite `x ← Δx`).
 
 ### B.2 Algebraic Proof of `bit_usage_loss` Decorrelation Vanishing (`bitwalk/fsq_language.py:31-41`)
-With $x_{ij} = 2\hat{b}_{ij} - 1 \in \{-1, +1\}$ ($n$ rows, $D = 64m_b$ bits), $\bar{x}_j = \frac{1}{n}\sum_i x_{ij}$, and $C_{jk} = \frac{1}{n}\sum_i x_{ij}x_{ik} - \bar{x}_j\bar{x}_k$ ($j \neq k$):
+**Correction:** `bit_usage_loss` treats every register as another row, so $D = 64$ always. It never compares bits of *different* registers: four identical registers look as good to it as four different ones. The `D=256` lines below describe a formula the code does not use.
+
+With $x_{ij} = 2\hat{b}_{ij} - 1 \in \{-1, +1\}$ ($n$ rows, $D$ bits), $\bar{x}_j = \frac{1}{n}\sum_i x_{ij}$, and $C_{jk} = \frac{1}{n}\sum_i x_{ij}x_{ik} - \bar{x}_j\bar{x}_k$ ($j \neq k$):
 $$\mathcal{L}_{\text{usage}} = \frac{1}{D}\sum_{j=1}^D \bar{x}_j^2 + \frac{1}{D(D-1)}\sum_{j\neq k} C_{jk}^2.$$
-Differentiating wrt logit $z_{ij}$ via $\frac{\partial x_{ij}}{\partial z_{ij}} = 2\sigma'(z_{ij})$ (dropping $O(1/n)$ mean cross-term):
-$$\frac{\partial \mathcal{L}_{\text{cov}}}{\partial z_{ij}} = \frac{8\,\sigma'(z_{ij})}{n\,D(D-1)} \sum_{k \neq j} x_{ik} C_{jk}, \qquad \frac{\partial \mathcal{L}_{\text{mean}}}{\partial z_{ij}} = \frac{4\,\sigma'(z_{ij})}{n\,D}\,\bar{x}_j.$$
+Differentiating wrt logit $z_{ij}$ via $\frac{\partial x_{ij}}{\partial z_{ij}} = 2\sigma'(z_{ij})$ (exact, with the centred factor $x_{ik} - \bar{x}_k$; the earlier version dropped $\bar{x}_k$, which is small only for balanced bits, not $O(1/n)$):
+$$\frac{\partial \mathcal{L}_{\text{cov}}}{\partial z_{ij}} = \frac{8\,\sigma'(z_{ij})}{n\,D(D-1)} \sum_{k \neq j} (x_{ik} - \bar{x}_k) C_{jk}, \qquad \frac{\partial \mathcal{L}_{\text{mean}}}{\partial z_{ij}} = \frac{4\,\sigma'(z_{ij})}{n\,D}\,\bar{x}_j.$$
 **CPU Gradient Norms (`balance = 0.02`, `|z| ~ 2.6`):**
 - `n=32, D=64`: `‖0.02 · ∇L_cov‖_F = 1.94e-05`, `‖0.02 · ∇L_mean‖_F = 4.85e-05`.
 - `n=32, D=256`: `‖0.02 · ∇L_cov‖_F = 8.94e-06`, `‖0.02 · ∇L_mean‖_F = 2.25e-05`.
 - `n=128, D=256`: `‖0.02 · ∇L_cov‖_F = 1.29e-06`, `‖0.02 · ∇L_mean‖_F = 5.12e-06`.
 
-*Conclusion:* Dividing by $D(D-1)$ and multiplying by `balance=0.02` crushes decorrelation gradients to **`10^{-6}`–`10^{-5}`**—completely invisible next to `10^{-1}`–`10^{-2}` cross-entropy gradients! This algebraically explains why `4 int64` reached high marginal entropy (`241/256`) yet stalled at `erank = 49.5/256` (and `12.0–13.0/256` at 4k).
+*Conclusion:* Dividing by $D(D-1)$ and multiplying by `balance=0.02` crushes decorrelation gradients to **`10^{-6}`–`10^{-5}`**—completely invisible next to `10^{-1}`–`10^{-2}` cross-entropy gradients! This, together with the blindness to other registers, is a possible explanation `[HYPOTHESIS]` of why `4 int64` reached high marginal entropy (`241/256`) yet stalled at `erank = 49.5/256` (and `12.0–13.0/256` at 4k).
 
 ### B.3 Pure-Discrete STE Attenuation vs. Continuous Residual Highway (`K = 4, 7, 28`)
-Assume unit upstream weights so pure discrete path attenuates each step by $\sigma'(z) = \sigma(z)(1-\sigma(z))$; compare against a residual continuous highway carrying `(1 - 0.02 + σ'(z))` per step:
+Illustration only. Assume unit upstream weights and no logit scale (the code uses 3, so its factor is $3\sigma'(z)$ times the layer gains), so a pure discrete path attenuates each step by $\sigma'(z) = \sigma(z)(1-\sigma(z))$; compare against a residual continuous highway carrying `(1 - 0.02 + σ'(z))` per step:
 
 | Pre-quant `\|z\|` | $\sigma'(\|z\|)$ | Pure Disc $(\sigma')^4$ | Pure Disc $(\sigma')^7$ | Pure Disc $(\sigma')^{28}$ | Cont. Highway $(0.98 + \sigma')^{28}$ |
 |---:|---:|---:|---:|---:|---:|
@@ -782,7 +785,7 @@ Assume unit upstream weights so pure discrete path attenuates each step by $\sig
 | **`2.60`** *(10k trained)* | `0.0644` | `1.72e-05` | `4.57e-09` | **`4.37e-34`** | **`3.37`** *(34 orders stronger!)* |
 | **`4.57`** *(4k saturated)* | `0.0101` | `1.06e-08` | `1.11e-14` | **`1.50e-56`** | `0.76` |
 
-*Design theorem:* Even in the **healthy** margin band `|z| ∈ [1.5, 4.0]`, gradients passing purely through $K \ge 7$ stacked STE layers vanish identically. **Either** (a) a parallel continuous residual highway $(H, C)$ carries $\Theta(1)$ gradient (as in our Unified Cell), **or** (b) every iteration $k$ receives **direct step-level supervision** (Fan et al., 2025; LOTUS, 2026; BitWalk `guided()`).
+*Design note (not a theorem):* under those assumptions, gradients through $K \ge 7$ stacked STE layers become very small, never exactly zero. Two remedies: **either** (a) a parallel continuous residual highway $(H, C)$ carries $\Theta(1)$ gradient (as in our Unified Cell), **or** (b) every iteration $k$ receives **direct step-level supervision** (Fan et al., 2025; LOTUS, 2026; BitWalk `guided()`).
 
 ---
 
@@ -839,7 +842,7 @@ Token t arrives:
    Let $y_1 = (B, C_1)$ with $g(y_1) = 1.0$, $y_2 = (B, C_2)$ with $g(y_2) = 0.9$ (identical discrete $B$, distinct continuous $C$). Suppose next-step transition uses $C$ to resolve an ambiguous carry: $f^*(B, C_1) = 0$, $f^*(B, C_2) = 1$. Dropping $y_2$ solely because $B_1 = B_2$ and $g(y_1) > g(y_2)$ loses the optimal solution (`1 → 0`)!
 
 4. **Counterexample 4 — ACT Weighted Averaging Breaks Discrete Register Validity:**
-   Suppose at step 1, $B^{(1)} = \text{pack}(0\text{x}0000\dots)$ (`code A`), and at step 2, $B^{(2)} = \text{pack}(0\text{x}FFFF\dots)$ (`code B`). ACT outputs $0.5\,\operatorname{Enc}(B^{(1)}) + 0.5\,\operatorname{Enc}(B^{(2)})$. Every matched-filter score ties at $\frac{0.5}{\sqrt{T_s}}$ between two opposite symbols — decoding collapses to tie-breaking arbitrariness (`argmax` flips non-deterministically in BF16)!
+   Suppose at step 1, $B^{(1)} = \text{pack}(0\text{x}0000\dots)$ (`code A`), and at step 2, $B^{(2)} = \text{pack}(0\text{x}FFFF\dots)$ (`code B`). ACT outputs $0.5\,\operatorname{Enc}(B^{(1)}) + 0.5\,\operatorname{Enc}(B^{(2)})$. Every matched-filter score ties at $\frac{0.5}{\sqrt{T_s}}$ between two opposite symbols — decoding collapses to tie-breaking arbitrariness (scores are computed in FP32, and which of the tied symbols wins depends on rounding)!
 
 ---
 

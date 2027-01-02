@@ -157,3 +157,123 @@ def test_scaling_training_components_end_to_end():
     rho = estimate_cell_spectral_norm(model.cell, out.hidden.detach(), out.hidden.detach(), n_iter=3)
     assert rho > 0 and torch.isfinite(torch.tensor(rho))
     assert torch.equal(model.cell.g_out.grad, before)
+
+
+@pytest.mark.parametrize("chunk_size", [1, 4])
+def test_zero_pad_cached_evaluate_split_matches_batch1(chunk_size):
+    """Zero-pad length-bucketed cached eval must match unpadded batch=1 exactly and preserve row order."""
+    from types import SimpleNamespace
+    from bitwalk.unified_cell import UnifiedQwenDesignD
+
+    class _CharTok:
+        eos_token_id = 0
+
+        def __call__(self, text, add_special_tokens=False):
+            return SimpleNamespace(input_ids=[ord(c) % 120 + 1 for c in text])
+
+        def decode(self, ids):
+            return "".join(chr((i - 1) % 120) for i in ids if i != 0)
+
+    torch.manual_seed(30)
+    lm = _tiny_qwen()
+    wrapped = UnifiedQwenDesignD(
+        lm, prelude=2, mid_end=4, d_w=32, heads=4, m_b=2, m_c=2, d_code=128, mode="hybrid", chunk_size=chunk_size
+    ).eval()
+    with torch.no_grad():
+        wrapped.cell.g_out.fill_(0.6)
+    tok = _CharTok()
+    rows = [
+        ("Start: 12. Ops: A. Result: ", "15"),
+        ("Start: 12. Ops: A B C D. Result: ", "99"),
+        ("Start: 3. Ops: B. Result: ", "7"),
+        ("Start: 12. Ops: A B. Result: ", "21"),
+        ("Start: 5. Ops: A. Result: ", "8"),
+    ]
+    batched = buc.evaluate_split(tok, lm, wrapped, rows, K=2, iv={}, batch=2, max_new_tokens=4)
+    singles = [buc.evaluate_split(tok, lm, wrapped, [r], K=2, iv={}, batch=1, max_new_tokens=4)["hits"][0] for r in rows]
+    assert batched["hits"] == singles
+
+
+def test_s5_and_multireg_tasks_verifiers_and_probes():
+    # S_5 generators reach all 120 elements
+    seen = {0}
+    frontier = [0]
+    while frontier:
+        cur = frontier.pop()
+        for op in buc.OPS:
+            nxt = buc.S5_MUL[op][cur]
+            if nxt not in seen:
+                seen.add(nxt)
+                frontier.append(nxt)
+    assert len(seen) == 120
+
+    class _MockTok:
+        def __call__(self, text, add_special_tokens=False):
+            return type("O", (), {"input_ids": text.split()})()
+
+    rng = random.Random(31)
+    # S_5 task
+    p, ans, x0, seq, tr = buc.sample_program_with_trace(rng, 2, 5, unseen_pair=False, task="s5")
+    assert p.startswith("Perm: ") and len(ans) == 5
+    assert buc.verify_program_trace(x0, seq, tr, task="s5")
+    bad = tr.copy()
+    bad[0] = (bad[0] + 1) % 120
+    assert not buc.verify_program_trace(x0, seq, bad, task="s5")
+    pos = buc.op_token_positions(_MockTok(), x0, seq, prompt=p)
+    assert len(pos) == len(seq) and pos == sorted(pos) and len(set(pos)) == len(seq)
+    h = torch.randn(1, max(pos) + 2, 32)
+    loss_s5 = buc.state_supervision_loss(h, torch.nn.Linear(32, 120), [pos], [tr], task="s5")
+    assert torch.isfinite(loss_s5)
+
+    # Multi-register coupled task (capacity scaling)
+    p_m, ans_m, x0_m, seq_m, tr_m = buc.sample_program_with_trace(rng, 2, 5, unseen_pair=False, task="multireg", n_regs=4)
+    assert p_m.startswith("Regs: ") and len(ans_m.split(",")) == 4
+    assert buc.verify_program_trace(x0_m, seq_m, tr_m, task="multireg")
+    bad_m = list(tr_m)
+    t0 = list(bad_m[0])
+    t0[0] = (t0[0] + 1) % 97
+    bad_m[0] = tuple(t0)
+    assert not buc.verify_program_trace(x0_m, seq_m, bad_m, task="multireg")
+    pos_m = buc.op_token_positions(_MockTok(), x0_m, seq_m, prompt=p_m)
+    h_m = torch.randn(1, max(pos_m) + 2, 32)
+    loss_m = buc.state_supervision_loss(h_m, torch.nn.Linear(32, 4 * 97), [pos_m], [tr_m], task="multireg")
+    assert torch.isfinite(loss_m)
+
+    # Disjoint splits for both tasks
+    for task, n_regs in [("s5", 2), ("multireg", 3)]:
+        sp = buc.build_splits(20, n_val=10, task=task, n_regs=n_regs)
+        assert {p for p, _ in sp["validation"]}.isdisjoint({p for p, _ in sp["in_dist"]})
+
+
+def test_fit_depth_scaling_and_cosine_lr():
+    # Exact power law: err(K) = 0.4 * K^(-0.5)
+    acc = {k: 1.0 - 0.4 * (k ** -0.5) for k in (1, 2, 4, 8)}
+    fit = buc.fit_depth_scaling(acc)
+    assert abs(fit["beta_k"] - 0.5) < 1e-3
+    assert fit["r2"] > 0.9999
+    assert fit["delta_acc"] > 0
+
+    # LR schedule warmup & decay
+    assert buc.lr_at_step(1, 100, 1e-3, "constant") == 1e-3
+    assert buc.lr_at_step(1, 100, 1e-3, "cosine") < 1e-3
+    assert abs(buc.lr_at_step(5, 100, 1e-3, "cosine") - 1e-3) < 1e-9
+    assert abs(buc.lr_at_step(100, 100, 1e-3, "cosine") - 1e-4) < 1e-9
+
+    p = torch.nn.Parameter(torch.ones(4, dtype=torch.bfloat16))
+    opt = buc.MasterAdamW([p], lr=1e-3)
+    opt.set_lr(2e-4)
+    assert opt.opt.param_groups[0]["lr"] == 2e-4
+
+    # Report renders scaling summary when present
+    rec = {
+        "arm": "D",
+        "seed": 0,
+        "chosen_k": 4,
+        "eval": {
+            s: {f"K={k}": {"acc": acc[k], "hits": [True, False]} for k in (1, 2, 4, 8)}
+            for s in buc.EVAL_SPLITS
+        },
+        "scaling": {"unseen_pair": fit, "depth_extrap": fit},
+    }
+    md = buc.format_report([rec])
+    assert "## Empirical Depth-Scaling Summary" in md and "0.5000" in md

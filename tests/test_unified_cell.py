@@ -316,3 +316,72 @@ def test_cached_multitoken_matches_eager_prefill(chunk_size, K, use_left_pad):
     else:
         diff = (full - cat).abs().max().item()
     assert diff < 1e-4, f"Multi-token cache mismatch (chunk={chunk_size}, K={K}, pad={use_left_pad}): diff={diff}"
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "continuous"])
+@pytest.mark.parametrize("chunk_size", [1, 4])
+@pytest.mark.parametrize("K", [1, 2])
+def test_incremental_kv_mem_cache_parity(mode, chunk_size, K):
+    """Incremental KV_mem_hist must match eager forward across chunk-0 -> chunk-1 -> token-by-token decode."""
+    torch.manual_seed(21)
+    lm = _tiny_qwen()
+    model = UnifiedQwenDesignD(
+        lm, prelude=2, mid_end=4, d_w=32, heads=4, m_b=2, m_c=2, d_code=128, mode=mode, chunk_size=chunk_size
+    ).eval()
+    with torch.no_grad():
+        model.cell.g_out.fill_(0.6)
+    x = torch.randint(0, 128, (2, 10))
+    with torch.no_grad():
+        full = model(input_ids=x, K=K).hidden
+        # Start inside chunk 0 (n=2 < 4) then cross chunk boundary (n=3) then 1-token decode!
+        p0 = model(input_ids=x[:, :2], K=K, use_cache=True)
+        p1 = model(input_ids=x[:, 2:5], K=K, cache=p0.cache, use_cache=True)
+        pieces = [p0.hidden, p1.hidden]
+        cache = p1.cache
+        for t in range(5, 10):
+            st = model(input_ids=x[:, t : t + 1], K=K, cache=cache, use_cache=True)
+            pieces.append(st.hidden)
+            cache = st.cache
+        cat = torch.cat(pieces, dim=1)
+    assert len(cache.KV_mem_hist) == K
+    for kv_tuple in cache.KV_mem_hist:
+        assert kv_tuple is not None
+        for entry in kv_tuple:
+            if entry is not None:
+                assert entry.shape[1] == 10
+    diff = (full - cat).abs().max().item()
+    assert diff < 1e-4, f"Incremental KV_mem_hist mismatch (mode={mode}, chunk={chunk_size}, K={K}): diff={diff}"
+
+
+def test_step_emb_zero_init_identity_and_grad():
+    """Zero-init step_emb preserves exact output at init and receives distinct grads per loop under checkpointing."""
+    torch.manual_seed(22)
+    lm = _tiny_qwen()
+    x = torch.randint(0, 128, (2, 6))
+    m_off = UnifiedQwenDesignD(lm, prelude=2, mid_end=4, d_w=32, heads=4, m_b=2, m_c=2, d_code=128, mode="hybrid", use_step_emb=False)
+    torch.manual_seed(22)
+    m_on = UnifiedQwenDesignD(lm, prelude=2, mid_end=4, d_w=32, heads=4, m_b=2, m_c=2, d_code=128, mode="hybrid", use_step_emb=True)
+    m_on.cell.load_state_dict(m_off.cell.state_dict(), strict=False)
+    with torch.no_grad():
+        m_off.cell.g_out.fill_(0.5)
+        m_on.cell.g_out.fill_(0.5)
+        o_off = m_off.eval()(input_ids=x, K=3).hidden
+        o_on = m_on.eval()(input_ids=x, K=3).hidden
+    assert torch.allclose(o_off, o_on, atol=1e-6)
+    assert sum(p.numel() for p in m_off.cell.parameters()) < sum(p.numel() for p in m_on.cell.parameters())
+
+    m_on.train()
+    out = m_on(input_ids=x, K=3, use_checkpoint=True)
+    out.hidden.sum().backward()
+    g = m_on.cell.step_emb.weight.grad
+    assert g is not None
+    assert g[0].abs().sum() > 0 and g[1].abs().sum() > 0 and g[2].abs().sum() > 0
+    assert not torch.allclose(g[0], g[2])
+    assert g[3:].abs().sum() == 0
+
+
+def test_workspace_metrics_margin_band_frac():
+    z = torch.tensor([[[[0.5, 2.0, 3.5, 5.0]]]])
+    codes = torch.zeros(1, 1, 1, dtype=torch.int64)
+    m = workspace_metrics(codes, z)
+    assert abs(m["margin_band_frac"] - 0.5) < 1e-6

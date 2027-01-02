@@ -155,6 +155,30 @@ if triton is not None:
         tl.store(dz_ptr + off, (dzs * scale).to(dz_ptr.dtype.element_ty), mask=mask)
 
     @triton.jit
+    def _rotation_bitpack_bwd(
+        zs_ptr, gzs_ptr, gbits_ptr, dz_ptr, scale, q_norm, eps, N: tl.constexpr, N_BLOCK: tl.constexpr
+    ):
+        row = tl.program_id(0)
+        i = tl.arange(0, N_BLOCK)
+        mask = i < N
+        off = row * N + i
+        zs = tl.load(zs_ptr + off, mask=mask, other=0.0).to(tl.float32)
+        gzs = tl.load(gzs_ptr + off, mask=mask, other=0.0).to(tl.float32)
+        gq = 0.5 * tl.load(gbits_ptr + off, mask=mask, other=0.0).to(tl.float32)
+        q = tl.where(mask, tl.where(zs > 0.0, 1.0, -1.0), 0.0)
+        z_norm = tl.maximum(tl.sqrt(tl.sum(zs * zs, axis=0)), eps)
+        z_hat = tl.where(mask, zs / z_norm, 0.0)
+        q_hat = q / q_norm
+        r_raw = z_hat + q_hat
+        r_norm = tl.maximum(tl.sqrt(tl.sum(r_raw * r_raw, axis=0)), eps)
+        r = tl.where(mask, r_raw / r_norm, 0.0)
+        dot_rg = tl.sum(r * gq, axis=0)
+        dot_qg = tl.sum(q_hat * gq, axis=0)
+        alpha = q_norm / z_norm
+        dzs = gzs + alpha * (gq - 2.0 * dot_rg * r + 2.0 * dot_qg * z_hat)
+        tl.store(dz_ptr + off, (dzs * scale).to(dz_ptr.dtype.element_ty), mask=mask)
+
+    @triton.jit
     def _margin_fwd(z_ptr, part_ptr, numel, tau_min, tau_max, BLOCK: tl.constexpr):
         pid = tl.program_id(0)
         idx = pid * BLOCK + tl.arange(0, BLOCK)
@@ -254,6 +278,31 @@ if triton is not None:
             return
         lse2 = tl.load(lse_ptr + row).to(tl.float32) * LOG2E
         g = tl.load(grad_out_ptr).to(tl.float32)
+        for start in range(0, V, BLOCK_V):
+            cols = start + tl.arange(0, BLOCK_V)
+            mask = cols < V
+            x = tl.load(row_in + cols, mask=mask, other=0.0).to(tl.float32)
+            prob = tl.math.exp2(x * LOG2E - lse2)
+            grad = tl.where(cols == t, prob - 1.0, prob) * g
+            tl.store(row_out + cols, grad.to(dlogits_ptr.dtype.element_ty), mask=mask)
+
+    @triton.jit
+    def _online_ce_vec_bwd(
+        logits_ptr, target_ptr, lse_ptr, dlogits_ptr, grad_out_ptr, stride_r, stride_d, V, BLOCK_V: tl.constexpr
+    ):
+        LOG2E: tl.constexpr = 1.4426950408889634
+        row = tl.program_id(0)
+        t = tl.load(target_ptr + row).to(tl.int64)
+        row_in = logits_ptr + row * stride_r
+        row_out = dlogits_ptr + row * stride_d
+        if t == -100:
+            z = tl.zeros([BLOCK_V], dtype=dlogits_ptr.dtype.element_ty)
+            for start in range(0, V, BLOCK_V):
+                cols = start + tl.arange(0, BLOCK_V)
+                tl.store(row_out + cols, z, mask=cols < V)
+            return
+        lse2 = tl.load(lse_ptr + row).to(tl.float32) * LOG2E
+        g = tl.load(grad_out_ptr + row).to(tl.float32)
         for start in range(0, V, BLOCK_V):
             cols = start + tl.arange(0, BLOCK_V)
             mask = cols < V
@@ -421,6 +470,36 @@ class _FusedScaledEmbed(torch.autograd.Function):
         return None, out, None, None, None
 
 
+class _FusedRotationBitpack(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, z: Tensor, scale: float, eps: float) -> tuple[Tensor, Tensor, Tensor]:
+        z2 = z.float().contiguous()
+        n_bits = z2.shape[-1]
+        rows = z2.numel() // n_bits
+        zs = torch.empty_like(z2)
+        bits = torch.empty_like(z2)
+        codes = torch.empty(z2.shape[:-1], dtype=torch.int64, device=z2.device)
+        blk = _next_pow2(n_bits)
+        _scaled_bitpack_fwd[(rows,)](z2, zs, bits, codes, scale, N=n_bits, N_BLOCK=blk)
+        ctx.save_for_backward(zs)
+        ctx.scale, ctx.eps, ctx.q_norm = scale, eps, math.sqrt(n_bits)
+        ctx.blk, ctx.n_bits, ctx.rows, ctx.z_dtype = blk, n_bits, rows, z.dtype
+        ctx.mark_non_differentiable(codes)
+        return codes, bits, zs
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, _dc, gbits: Tensor, gzs: Tensor):
+        (zs,) = ctx.saved_tensors
+        dz = torch.empty(zs.shape, dtype=ctx.z_dtype, device=zs.device)
+        gb = torch.zeros_like(zs) if gbits is None else gbits.float().contiguous()
+        gz = torch.zeros_like(zs) if gzs is None else gzs.float().contiguous()
+        _rotation_bitpack_bwd[(ctx.rows,)](
+            zs, gz, gb, dz, ctx.scale, ctx.q_norm, ctx.eps, N=ctx.n_bits, N_BLOCK=ctx.blk
+        )
+        return dz, None, None
+
+
 class _FusedOnlineCE(torch.autograd.Function):
     @staticmethod
     def forward(ctx, logits: Tensor, targets: Tensor) -> Tensor:
@@ -443,6 +522,33 @@ class _FusedOnlineCE(torch.autograd.Function):
         dlogits = torch.empty((n, v), dtype=logits2.dtype, device=logits2.device)
         g_in = grad_out.float().contiguous()
         _online_ce_bwd[(n,)](
+            logits2, t2, lse, dlogits, g_in, logits2.stride(0), dlogits.stride(0), v, BLOCK_V=ctx.blk_v
+        )
+        return dlogits, None
+
+
+class _FusedOnlineCEVec(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, logits: Tensor, targets: Tensor) -> Tensor:
+        logits2 = logits if logits.stride(-1) == 1 else logits.contiguous()
+        t2 = targets.contiguous()
+        n, v = logits2.shape
+        losses = torch.empty((n,), dtype=torch.float32, device=logits2.device)
+        lse = torch.empty((n,), dtype=torch.float32, device=logits2.device)
+        blk_v = 4096 if v >= 4096 else _next_pow2(v)
+        _online_ce_fwd[(n,)](logits2, t2, losses, lse, logits2.stride(0), v, BLOCK_V=blk_v)
+        ctx.save_for_backward(logits2, t2, lse)
+        ctx.blk_v = blk_v
+        return losses
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad_out: Tensor):
+        logits2, t2, lse = ctx.saved_tensors
+        n, v = logits2.shape
+        dlogits = torch.empty((n, v), dtype=logits2.dtype, device=logits2.device)
+        g_in = grad_out.float().contiguous()
+        _online_ce_vec_bwd[(n,)](
             logits2, t2, lse, dlogits, g_in, logits2.stride(0), dlogits.stride(0), v, BLOCK_V=ctx.blk_v
         )
         return dlogits, None
@@ -489,6 +595,8 @@ def rotation_ste_bitpack(z: Tensor, scale: float = 1.0, eps: float = 1e-6) -> tu
     """
     if z.shape[-1] > 64:
         raise ValueError("an int64 holds at most 64 bits")
+    if _can_triton(z):
+        return _FusedRotationBitpack.apply(z, scale, eps)
     zs = z.float() * scale
     on = zs > 0
     codes = (on.long() << torch.arange(zs.shape[-1], device=zs.device)).sum(-1)
@@ -538,3 +646,10 @@ def fused_online_ce_sum(logits: Tensor, targets: Tensor) -> Tensor:
     if _can_triton(logits) and logits.ndim == 2:
         return _FusedOnlineCE.apply(logits, targets)
     return F.cross_entropy(logits.float(), targets, ignore_index=-100, reduction="sum")
+
+
+def fused_online_ce_vec(logits: Tensor, targets: Tensor) -> Tensor:
+    """Exact FP32 per-row online-softmax CE ``(N,)`` over ``(N, V)`` with zero ``(N, V)`` ``log_softmax`` allocation."""
+    if _can_triton(logits) and logits.ndim == 2:
+        return _FusedOnlineCEVec.apply(logits, targets)
+    return F.cross_entropy(logits.float(), targets, ignore_index=-100, reduction="none")

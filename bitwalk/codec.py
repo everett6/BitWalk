@@ -93,8 +93,12 @@ class RoPEBitWalkCodec(nn.Module):
         """
         with torch.autocast(bits.device.type, enabled=False):
             low, high = bits.float().unflatten(-1, (-1, 2)).unbind(-1)
-            symbols = torch.stack([(1 - low) * (1 - high), low * (1 - high), (1 - low) * high, low * high], -1)
-            return symbols.flatten(-2) @ self.atoms.flatten(0, 1) / self.steps**0.5
+            symbols, used = torch.stack([(1 - low) * (1 - high), low * (1 - high), (1 - low) * high, low * high], -1), self.steps
+            if self.halt:
+                active = ~after_halt((low > 0.5) + 2 * (high > 0.5))
+                symbols = symbols * active[..., None]
+                used = active.sum(-1, keepdim=True)
+            return symbols.flatten(-2) @ self.atoms.flatten(0, 1) / used**0.5
 
     def scores(self, v: Tensor) -> Tensor:
         """(..., d) -> (..., T, 4) matched-filter scores <R_t^T v, u_c>."""

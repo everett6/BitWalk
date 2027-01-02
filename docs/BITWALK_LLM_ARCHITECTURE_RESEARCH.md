@@ -277,11 +277,11 @@ Three concrete failure modes directly violate this condition:
 - Never apply soft `sigmoid` targets toward a moving unconfident teacher (`zb.sigmoid()`).
 
 ### 6.6 Recurrent Stability: Fixed Points vs. Algorithmic Orbits
-- In **DEQ / contraction theory** (Banach fixed-point theorem), convergence requires spectral radius $\rho(\partial f_\theta / \partial s) < 1$ (Lipschitz constant $L_f < 1$).
+- In **DEQ / contraction theory** (Banach fixed-point theorem), a Lipschitz constant $L_f < 1$ is *sufficient* for convergence to a unique fixed point. A spectral radius $\rho(\partial f_\theta / \partial s) < 1$ at the fixed point is a different, weaker condition: it gives convergence only from nearby starts.
 - **Crucial nuance for reasoning:** Classical algorithms do **not** want a single contractive fixed point! Counting $0 \to 1 \to 2 \to \dots \to 64$ or traversing a 6-hop graph is a **trajectory of distinct states** (an orbit), only reaching a fixed point upon `HALT`!
 - **Condition for stable orbits in a hybrid block:**
-  - The **continuous stream** $c_k$ should be mildly contractive / gated-residual ($\|c_{k+1} - c_k\| \le \beta \|c_k\|$ or LayerNorm-bounded) so norms never explode for $T \gg T_{\text{train}}$.
-  - The **discrete stream** $b_k$ lives on the finite hypercube $\{0,1\}^{64R}$ — **its norm is identically bounded for all $T \to \infty$**! Stability reduces to **margin preservation**: the pre-activation SNR $\min_{j} |z_{k,j}| / \sigma_{\text{noise}}$ must stay positive across $k$.
+  - The **continuous stream** $c_k$ should be mildly contractive / gated-residual ($\|c_{k+1} - c_k\| \le \beta \|c_k\|$ or LayerNorm-bounded) so norms never explode for $T \gg T_{\text{train}}$. (Only the norm bound does that: $\|c_{k+1} - c_k\| \le \beta \|c_k\|$ alone still allows growth like $(1+\beta)^T$.)
+  - The **discrete stream** $b_k$ lives on the finite hypercube $\{0,1\}^{64R}$ — **its norm is identically bounded for all $T \to \infty$**! Stability reduces to **margin preservation**: at every $k$, the smallest $|z_{k,j}|$ must stay larger than the largest disturbance of any logit. A positive ratio is not enough.
 
 ### 6.7 Gradient Propagation (BPTT vs. JFB vs. Step Supervision)
 - **Full BPTT through $T$ discrete steps** has memory $O(T \cdot d_w)$ (tiny: ~10–50 MB for $R=4, d_w=256, T=8$!) and exact coarse gradients, **making full BPTT completely affordable** on an RTX 5070 12GB (unlike full-width Transformer loops!).

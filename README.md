@@ -26,13 +26,20 @@ git clone https://github.com/everett6/BitWalk && cd BitWalk && pip install -r re
 
 BitWalk is a research project about one question: **can a language model think or plan in single 64-bit integers instead of written
 text?** A plan of up to 32 steps is packed into one `int64`, turned into one vector without any loss, and given to the model as one
-*soft token* (a vector that takes the place of a word). The repository holds the PyTorch code, 27 benchmark scripts with controls, and every
-result, including the ones that failed. Everything ran on one desktop GPU, an RTX 5070 with 12 GB.
+*soft token* (a vector that takes the place of a word). The repository holds the PyTorch code, 28 benchmark scripts with controls,
+formal Lean 4 proofs, analytical scaling-law derivations, and every result — including the ones that failed. Everything measured so far ran on one desktop GPU, an RTX 5070 with 12 GB.
+
+### Three generations in one repository
+
+| Generation | Core idea | Key modules | Status |
+|---|---|---|---|
+| **1. External packed plans** | Search or a planner fills an `int64`; an exact orthogonal RoPE codec turns it into one soft token for the LLM | `codec.py`, `bridge.py`, `rl.py` | Verified exact (`100%` recovery); search helps puzzles, soft token matches text |
+| **2. Separate discrete thinking** | The model snaps hidden states to `int64` registers and steps alone (up to 64 ticks at `0.40 ms/step`) | `fsq_language.py`, `thinking_core.py`, `semantic_codec.py` | Works on synthetic chains/sums/deduction; whole-sentence English codec failed (`16.8%` unseen wording, gate closed) |
+| **3. Unified Recurrent Transformer (Design D)** | Loop Qwen's middle 4 layers (`10..13`) $K$ times alongside a **prefix-causal** hybrid workspace (`4 × int64` + `4 × 256` continuous) with 8 fused Triton kernels | `unified_cell.py`, `unified_kernels.py`, `scripts/bench_unified_cell.py` | Implemented, unit-tested (`115/115`), formally analyzed + Lean 4 core; 5-arm training runs ready for GPU / Cloud TPU |
 
 ![A planner or the model itself fills an int64; codec and bridge turn it into one soft token](results/figures/architecture.png)
 
-**Contents:** [Main results](#main-results) · [How it works](#how-it-works) · [Setup](#setup) · [Examples](#examples) ·
-[Project layout](#project-layout) · [All results](#all-results) · [Reproduce](#reproduce) · [Limits](#limits) · [License](#license)
+**Contents:** [Main results](#main-results) · [How it works](#how-it-works) · [Mathematical foundations](#mathematical-foundations--lean-4-proofs) · [Scaling & Google TRC](#scaling-laws--google-tpu-research-cloud-trc) · [Setup](#setup) · [Examples](#examples) · [Project layout](#project-layout) · [All results](#all-results) · [Reproduce](#reproduce) · [Limits](#limits) · [License](#license)
 
 ## Main results
 
@@ -55,6 +62,8 @@ result, including the ones that failed. Everything ran on one desktop GPU, an RT
 | Does a plan help maths? | 6.8% | 8.6% normal model | **No** |
 | Does a plan help writing or GPU kernels? | level with plain fine-tuning | | **Not shown** |
 | Do hidden thoughts solve long mazes? | 0.0% | 50.8% written reasoning | **No** |
+| Can 4 `int64` codes carry a whole English maths sentence? | 91.4% new equations; 16.8% unseen wordings | 99.4% / 11.6% free vectors; 100% / 57.8% text | **No** on unseen wording (gate closed) |
+| Do fused Triton kernels speed up the Unified Recurrent cell? | 1.73x to 13.15x per op (-26 to -209 MB) | PyTorch eager BF16/FP32 on RTX 5070 | **Yes**; 5-arm model training ready to run |
 
 **In short:** the packing is exact, models can read it, and hidden `int64` thoughts do work on simple made-up tasks when training
 forces the model to use them. Written steps are still as good as hidden thoughts or better in every test, and nothing here shows better
@@ -115,13 +124,102 @@ prompt -> frozen LLM (once) -> registers -> step -> step -> ... -> registers -> 
 every step looks facts up in the prompt. All steps share the same weights, and the core never learns which step it is on. The snap to
 `int64` after each step also removes small errors before the next one.
 
-### Keeping the tests honest
+### 7. Unified Recurrent Transformer (Design D: `10 + 4K + 10`)
+
+Earlier generations kept BitWalk *outside* the Transformer or fed it a whole-sentence code (which broke on unseen wordings). **Design D** (`bitwalk/unified_cell.py`) integrates BitWalk directly into a pretrained `Qwen2.5-Coder-0.5B-Instruct` backbone as a weight-tied recurrent middle cell:
+
+```text
+                INPUT TOKENS (x_1 ... x_L)
+                           |
+                           v
+               QWEN PRELUDE (Layers 0..9)
+                           |
+                           v
+          +----------------------------------+
+     +--->|     QWEN MIDDLE (Layers 10..13)  |<--+
+     |    |                ^                 |   |
+     |    |                v                 |   |  Repeat K times
+     |    |   UnifiedBitWalkCell (shared)    |   |  (K=1 -> 24L exact identity)
+     |    |   - 4 x int64 discrete registers |   |  (K=2 -> 28 effective layers)
+     |    |   - 4 x 256 continuous scratch   |   |  (K=7 -> 48 effective layers)
+     |    |   - Prefix-causal memory M_<=i   |   |
+     +----+----------------------------------+---+
+                           |
+                           v
+                QWEN CODA (Layers 14..23)
+                           |
+                           v
+                     LOGITS / OUTPUT
+```
+
+- **Zero-disruption retrofit.** Write-back gate `tanh(g_out)` starts at `0.0`, so at `K = 1` Design D matches the exact pretrained 24-layer Qwen forward pass. At `K = 2`, it runs `10 + 4(2) + 10 = 28` effective layer applications using the same unique weights.
+- **Prefix-causal scoping (no future-token leakage).** A single global workspace broadcast to all tokens leaks future tokens during parallel training. `UnifiedBitWalkCell` scopes each position's (or chunk's) workspace `(C_i^(k), B_i^(k))` strictly to prefix `x_<=i`. Chunked Topology-6 pooling (`chunk_size=16`) cuts quadratic workspace attention **16x** (from `57.1%` down to `3.6%` of 4 Qwen layers), and `DesignDCache` matches uncached BF16 autoregressive decode to `0.0` at `L=1024`.
+- **Two separated streams.** Discrete `int64` registers latch exact codes across loops (quantized in FP32 with sigmoid-STE or the SO(N) Householder rotation trick, `rotation_ste_bitpack`), while continuous slots carry smooth intermediate state and gradients.
+
+### 8. Keeping the tests honest
 
 - **Swapped thoughts:** the model gets another problem's thoughts. If the score stays the same, it was ignoring them. This caught two
   early versions that looked good and were not.
 - **Same search without the LLM,** and **the same plan as text,** to see which part deserves the credit.
+- **Five matched URT arms (`scripts/bench_unified_cell.py`):** `A` (base LoRA), `A'` (non-recurrent MLP matched within `-0.02%` params), `B` (looped middle layers, zero extra params, no cell), `C` (twin continuous workspace matched within `-0.31%` params), and `D` (hybrid discrete+continuous BitWalk cell), plus `--disable_disc` to verify the discrete stream is actually used.
 - **Unseen problems,** often longer than any in training.
 - Failed runs, redesigns and their reasons are written down next to the results.
+
+## Mathematical foundations & Lean 4 proofs
+
+We audit every theoretical claim strictly and separate **what is proven about real numbers, integers, and abstract machines** from **what requires empirical training**:
+
+- Full proofs & definitions: [`docs/BITWALK_MATHEMATICAL_FOUNDATIONS.md`](docs/BITWALK_MATHEMATICAL_FOUNDATIONS.md)
+- Audit log (including errors caught & fixed in earlier drafts): [`docs/BITWALK_PROOF_AUDIT.md`](docs/BITWALK_PROOF_AUDIT.md)
+- Machine-checked core (zero `sorry`, standard Lean 4 axioms only): [`formal/BitWalkFoundations.lean`](formal/BitWalkFoundations.lean)
+- Architecture & exact-composition writeups: [`docs/BITWALK_UNIFIED_RECURRENT_TRANSFORMER.md`](docs/BITWALK_UNIFIED_RECURRENT_TRANSFORMER.md) · [`docs/BITWALK_EXACT_COMPOSITION_THEOREM.md`](docs/BITWALK_EXACT_COMPOSITION_THEOREM.md)
+- Analytical scaling laws & hardware complexity proofs: [`docs/BITWALK_SCALING_LAWS.md`](docs/BITWALK_SCALING_LAWS.md)
+
+| Claim | Status | Key result |
+|---|---|---|
+| Packing bijection & bit-63 signed shift | **PROVEN** (Lean: `pack_eq_sum`, `unpack_eq_digit`, `signed_shift_then_mask`) | `4^32 <-> 2^64` is exact, including arithmetic right-shift + mask `3` on bit 63 |
+| Exact RoPE codec & sharp noise radius | **PROVEN** (Lean: `gram_zero`, `score`, `decode_noise`, `encode_injective`); FP32 table **FINITE-CASE VERIFIED** | Unit-norm embeddings; exact recovery for `‖η‖₂ < r* = 1/√(2T) = 0.125` at `d=256, T=32` (`0.1249` across all `2^64` words in IEEE FP32) |
+| Neural cell logit margin & exact composition | **PROVEN** (Lean: `sign_margin`, `exact_composition`, `bridge`) | Inside `UnifiedBitWalkCell`, registers travel as `int64` (`decode` is not called in the loop), so bit stability depends on logit margin `μ(z) = min_j |z_j|`; under context-uniform transitions `(B1)–(B3)`, finite-length composition has zero discrete drift |
+| Expressive sufficiency on `Z_97` | **FINITE-CASE VERIFIED** (Prop. 3) | Unmodified `UnifiedBitWalkCell` (hand-written weights) executes all `97 × 4 = 388` `(state, op)` transitions with margin `> 11.9` — proves existence, *not* gradient learnability |
+| Continuous vs discrete noise stability | **PROVEN** (Lean: `error_upper`, `no_growth`, `merge`, `must_expand`) | Any non-expanding recurrence (`‖f(x)−f(y)‖ ≤ ‖x−y‖`) with per-step noise `ε` can merge states `D` apart in `D/(2ε)` steps; holding reversible states forever requires Lipschitz expansion `L ≥ 1 + 2ε/D` (sharp, also reachable by saturating continuous maps) |
+| Complexity & learnability limits | **CONDITIONAL / EMPIRICAL** (Props. 7–8) | Constant-depth Transformers (and BitWalk at fixed `K`) lie in `TC⁰` while `S₅` word composition is `NC¹`-complete (`K` must grow with input length if `TC⁰ ≠ NC¹`); at equal bits/precision any digital machine simulates any other; whether training finds margin-preserving transitions beating `Arm C` is **empirical** |
+
+## Scaling laws & Google TPU Research Cloud (TRC)
+
+Full derivations and exact code-verified tables live in [`docs/BITWALK_SCALING_LAWS.md`](docs/BITWALK_SCALING_LAWS.md).
+
+**Central research question:** *Can weight-tied recurrent depth interleaved with discrete `int64` registers convert extra compute (`K` loops) into effective compositional capacity faster than parameter- and FLOP-matched continuous-only recurrence (`Arm C`) or loop-only recurrence (`Arm B`)?*
+
+### Proven analytical scaling laws (Theorems S1–S6)
+
+- **Parameter ratio shrinks with scale (Theorem S1):** For fixed `d_w=256`, `UnifiedBitWalkCell`'s parameter share relative to 4 middle Qwen layers drops as `Θ(d⁻¹)`: **9.1%** (`0.5B`) → **4.9%** (`1.5B`) → **4.3%** (`3B`) → **3.5%** (`7B`). At proportional `d_w ≈ 0.286d`, the share stays scale-invariant (`~9%`). Unique weights in HBM are `O(1)` in recurrent depth `K`, while `N_eff(K)` on `0.5B` scales from **363.3M** (`K=1`) to **428.4M** (`K=2`), **753.8M** (`K=7`), and **2.12B** (`K=28`).
+- **Chunk amortization cuts quadratic overhead 16×–64× (Theorem S2):** At `chunk_size=16`, quadratic workspace attention falls from **4,096 FLOPs/tok²** (`57.1%` of 4 Qwen layers) to **256 FLOPs/tok²** (**3.6%**); at `chunk_size=64` to **0.9%**. Hoisting `kv_out` onto chunk vectors before per-token gathering saves an additional `6.88M FLOPs/tok` (`13.38M → 6.50M` at `L=128`).
+- **Bounded memory & O(1) CE logits (Theorem S3):** BF16 inference cache adds `2,560 B/tok` per `K` (`+25.0%` vs 24L at `K=2`). Per-loop activation checkpointing keeps saved activations to `Θ(KL(d + m_c d_w/c))`, and chunked online-softmax CE caps FP32 logit HBM at **`77.8 MB`** (`chunk_n=128`, `V=151,936`) — saving **9.96 GB → 77.8 MB (128×)** at `B=16, L=1024`.
+- **Discrete capacity elbow & exponential register scaling (Theorem S4):** `m_b` `int64` registers represent `2^(64 m_b)` states at linear cost `O(m_b d_code)`. Single-pass machines with `R' < R` bits face a loss floor `≥ (R − R') ln 2` nats on uniform `R`-bit targets.
+- **Deep-`K` stability & rotation-trick gradients (Theorem S5):** RMSNorm's Jacobian is globally bounded by `‖γ‖∞ / √ε` (never diverging). Sigmoid-STE attenuates by up to `4⁻ᴷ` when logits saturate, so `rotation_ste_bitpack` preserves unit-norm gradient transport at deep `K`.
+
+### Why Cloud TPUs fit BitWalk URT (Theorem S6)
+
+1. **Static-shape `jax.lax.scan` loop:** Shared weights and identical tensor shapes across all `K` steps produce `O(1)` XLA HLO program size — zero recompilation when scaling `K` from `1` to `28`.
+2. **MXU-friendly dense BF16 matmuls:** Exact RoPE backward (`g @ atoms.T`, `d_code=256`), workspace width (`d_w=256`), and Topology-6 block-causal attention (`chunk_size=16`) align cleanly to `128×128` TPU systolic arrays with zero host-device sync.
+3. **High arithmetic intensity under SPMD/FSDP:** Weight shards transfer once per step (`N_unique = O(1)` in `K`) while compute scales linearly in `K`, turning recurrent depth from memory-bound to compute-bound.
+
+### Generalized scaling-law hypothesis (empirical — pending GPU / TRC runs)
+
+$$L(N_{\text{unique}}, K, D) \;\approx\; E \;+\; \frac{A}{(N_{\text{unique}} \cdot K^{\gamma})^{\alpha_N}} \;+\; \frac{B}{D^{\alpha_D}} \;+\; \Delta_{\text{disc}}(R, m_b, \mu) \;+\; \Delta_{\text{opt}}(K)$$
+
+*(Neither `α_N`, `α_D`, nor the recurrence-exchange exponent `γ ∈ [0, 1]` has been fit yet.)*
+
+### 4-Phase Google TRC Experiment Roadmap
+
+A single 12 GB desktop RTX 5070 restricted all 27 prior benchmarks mostly to `0.5B` and single seeds. Access to Cloud TPUs enables four controlled phases:
+
+1. **Phase 1 — Controlled 5-Arm Composition Matrix:** Run matched `A, A', B, C, D` (5 seeds, `N=1500` McNemar-paired evaluation) across `mod97` (solvable), `s5` (`NC¹`-complete non-solvable group), and `multireg` (`>64`-bit capacity elbow).
+2. **Phase 2 — Recurrence-Exchange Exponent `γ` Across Scales:** Iso-FLOP and iso-parameter sweeps over `K ∈ {1, 2, 4, 7, 14, 28}` on Qwen `0.5B / 1.5B / 3B / 7B` backbones.
+3. **Phase 3 — Real Code & Math Transfer:** Multi-seed evaluation on GSM8K, MATH-500, and code-execution tasks where single-vector hidden thoughts previously failed (`11.7%`).
+4. **Phase 4 — Open Science Release:** Publish JAX/Pallas + PyTorch checkpoints, scaling curves, Lean 4 proofs, and every raw JSON log (positive and negative), acknowledging Google TPU Research Cloud.
+
+**Pre-registered kill criteria:** Close the discrete-register hypothesis openly if (i) `Arm D` fails to beat matched continuous `Arm C` on paired McNemar tests, (ii) `--disable_disc` drops accuracy by `< 2%` (unused registers), (iii) fitted `γ_D ≤ γ_C`, or (iv) `erank` collapses after Stage-A warmup with SO(N) rotation.
 
 ## Setup
 
@@ -193,6 +291,17 @@ thoughts = core.think(start, memory, mask, steps=64)          # add use_cuda_gra
 soft_tokens = core.decode(thoughts[-1].v[:, 0])               # what the LLM sees before it answers
 ```
 
+**Run one prefix-causal Unified Recurrent Transformer cell (Design D).** Runs on the CPU; zero-initialized write-back preserves the input exactly.
+
+```python
+from bitwalk import UnifiedBitWalkCell
+
+cell = UnifiedBitWalkCell(d_llm=896, d_w=256, heads=8, m_b=4, m_c=4, d_code=256, chunk_size=16).eval()
+h = torch.randn(2, 32, 896)
+step = cell(h, h)                                             # C: (2, 2, 4, 256), B_codes: (2, 2, 4) int64
+assert torch.allclose(step.H, h)                              # exact identity at zero g_out initialization
+```
+
 ### Use it from OpenCode
 
 `bitwalk/server.py` serves the coding agent on `http://localhost:8000/v1` (this computer only). It needs the checkpoint that
@@ -242,6 +351,9 @@ last row; it has not been run on an idle GPU.
 | `fsq_language.py` | 64 learned bits per thought |
 | `thinking_core.py` | Small layers that think from `int64` to `int64`, as one path or a tree |
 | `triton_kernels.py` | Three fused GPU kernels: packing, encoding and the Sokoban rules, with a PyTorch fallback |
+| `unified_cell.py` | Design D (`10 + 4K + 10`) Unified Recurrent Transformer cell, prefix-causal workspace, `DesignDCache`, and Stage B/D losses |
+| `unified_kernels.py` | Eight CUDA-Graph-safe fused Triton kernels for `unified_cell.py` (RMSNorm, gated residual, STE/SO(N) rotation bitpack, margin loss, RoPE embed, online CE) |
+| `semantic_codec.py` | Whole-sentence English/equation `int64` bottleneck experiment (closed gate; see results) |
 | `latent_tree.py`, `stacked_25d.py` | Hidden thoughts inside the LLM: one path, a tree, or two planes |
 | `rl.py`, `unified_engine.py` | Search over packed plans, and plans longer than one `int64` |
 | `grid.py`, `ppnl.py`, `boxoban.py`, `programs.py` | Rules and search for grids, the PPNL benchmark, Sokoban and list programs |
@@ -254,7 +366,7 @@ last row; it has not been run on an idle GPU.
 | `engram.py` | A lookup table in normal memory for stored facts |
 | `rubric_planner.py`, `steps.py` | Plans for texts that no rule can check |
 
-`scripts/` holds one file per benchmark, `tests/` the unit tests, `paper/` the paper, and `results/` a table (`.md`) and the raw
+`scripts/` holds one file per benchmark, `tests/` the unit tests, `docs/` the architecture research, proof audit, mathematical foundations, and analytical scaling laws, `formal/` the Lean 4 proofs (`BitWalkFoundations.lean`), `paper/` the paper, and `results/` a table (`.md`) and the raw
 numbers (`.json`) of every run.
 
 ## All results
@@ -628,6 +740,18 @@ the flat chain still scores 0.0%, also when each thought stores the cell it reac
 11%. An untested difference: the text arm trains on written steps, and here no written steps are replaced in stages, which is how the hidden thoughts above learned. The maze format
 was redesigned twice after early runs in which no arm learned.
 
+**Whole-sentence `int64` bottleneck** (`bitwalk/semantic_codec.py`, `results/semantic_codec.md`). Tested whether 1, 2, or 4 `int64` codes can hold the full meaning of an English algebra sentence (1,000 unseen equations per column, 0.5B model, seed 0, 212 min training):
+
+| Arm | New equations (Eng → eq) | Unseen wordings (Eng → eq) | 6 ops, trained on 1–5 | Validation |
+|---|---:|---:|---:|---:|
+| 1 `int64` | 0.8% | 0.0% | 0.0% | 1.2% |
+| 2 `int64` | 40.9% | 6.3% | 0.0% | 39.6% |
+| 4 `int64` | 91.4% | 16.8% | 9.0% | 92.9% |
+| 4 free vectors (256 floats each) | 99.4% | 11.6% | 37.1% | 98.6% |
+| Text: LLM reads input itself | 100.0% | 57.8% | 72.9% | 100.0% |
+
+**Stop rule triggered (gate closed):** no code count reached 90% on all validation meanings, and unseen wordings collapsed (`16.8%` vs `57.8%` text). This negative result directly motivated Design D: keep natural language in Transformer hidden states and reserve `int64` registers for per-position/per-chunk recurrent state transitions.
+
 ### Agents, packets and lookup
 
 **Coding agent with a small memory** (`BitWalkAgentHarness`, `results/harness_coding.md`). The agent fixes 2 bugs in a small generated repository
@@ -707,6 +831,21 @@ A third kernel plays the Sokoban rules. One search of 32,768 walks on each of tw
 With the trained proposer, nearly all the time goes into the proposer network, which the kernel does not touch. The results in this
 README were measured before this kernel existed.
 
+**Fused Triton kernels for the Unified Recurrent Transformer** (`bitwalk/unified_kernels.py`, RTX 5070, fwd + bwd, GPU at 84–88% util from concurrent jobs; all 8 kernels are CUDA-Graph-capture safe with zero host sync):
+
+| Kernel & shape | Eager PyTorch | Fused Triton | Speedup | Peak VRAM saved |
+|---|---:|---:|---:|---:|
+| `fused_rmsnorm` `(8192×896 bf16)` | 2.289 ms / 218.4 MB | 0.174 ms / 56.9 MB | **13.15×** | **-161.4 MB** |
+| `fused_gated_residual_rmsnorm` `(32768×256 bf16)` | 5.637 ms / 368.1 MB | 0.560 ms / 159.1 MB | **10.06×** | **-209.0 MB** |
+| `chunked_ce_per_seq` / `fused_online_ce_vec` `(B=16, 256v, 152k bf16)` | 21.417 ms / 330.1 MB | 2.247 ms / 255.6 MB | **9.53×** | **-74.6 MB** |
+| `fused_online_ce_sum` `(128×151936 bf16)` | 2.560 ms / 417.2 MB | 0.315 ms / 232.6 MB | **8.13×** | **-184.6 MB** |
+| `fused_scaled_rope_embed` `(32768×256 bf16)` | 1.622 ms / 152.6 MB | 0.530 ms / 88.6 MB | **3.06×** | **-64.0 MB** |
+| `rotation_ste_bitpack` `(32768×64 fp32)` | 0.491 ms / 98.8 MB | 0.188 ms / 56.3 MB | **2.61×** | **-42.5 MB** |
+| `fused_bit_margin_loss` `(32768×64 fp32)` | 0.358 ms / 164.0 MB | 0.168 ms / 116.0 MB | **2.13×** | **-48.0 MB** |
+| `fused_scaled_ste_bitpack` `(32768×64 fp32)` | 0.293 ms / 166.0 MB | 0.169 ms / 140.3 MB | **1.73×** | **-25.8 MB** |
+
+*(These are kernel micro-benchmarks. The 5-arm Design D model training benchmarks in `scripts/bench_unified_cell.py` are unit-tested (`115/115`) and ready to run, with no trained checkpoint numbers reported yet.)*
+
 ## Reproduce
 
 Each script writes its table and raw numbers to `results/`. Most take `--out` for another name and `--help` for all options.
@@ -745,6 +884,13 @@ MATH is read from the Hugging Face cache. Each script's header names its source.
 .venv/bin/python scripts/bench_thinking_core_english.py --allow_download   # MuSiQue and GSM8K; not run yet, needs about 11 GB of free GPU memory
 .venv/bin/python scripts/split_audit.py       # 32 s, CPU: no test problem of chain, sums, MuSiQue or GSM8K is in training
 .venv/bin/python scripts/bench_kernel_speedup.py    # ~3 min, needs CUDA and Triton
+.venv/bin/python scripts/bench_semantic_codec.py    # whole-sentence int64 bottleneck (~3.5 h)
+.venv/bin/python scripts/bench_unified_cell.py --dry_run   # CPU sanity check for Design D (all 5 arms)
+.venv/bin/python scripts/bench_unified_cell.py --arms A A_prime B C D --seeds 0 1 2 --steps 4000 --n_eval 1500 --out results/unified_cell_p1   # Design D baseline (mod97; GPU, not yet run)
+.venv/bin/python scripts/bench_unified_cell.py --arms B C D --task s5 --chunk_size 16 --quant_mode rotation --lr_schedule cosine --eval_ks 1 2 4 8 --step_emb --out results/unified_cell_s5   # NC1-complete S5 scaling run (GPU, not yet run)
+.venv/bin/python scripts/bench_unified_cell.py --arms C D --task multireg --n_regs 10 --chunk_size 16 --quant_mode rotation --out results/unified_cell_multireg   # >64-bit capacity elbow (GPU, not yet run)
+.venv/bin/python -m pytest tests/test_math_foundations.py -v   # numerical checks behind BITWALK_MATHEMATICAL_FOUNDATIONS.md
+# MATHLIB_PACKAGES=/path/to/.lake/packages ./formal/check.sh   # check Lean 4.36.0-rc1 proofs in formal/BitWalkFoundations.lean
 .venv/bin/python scripts/make_figures.py      # draws results/figures/ from the saved results, also the chart at the top; new runs appear by themselves
 ```
 

@@ -10,11 +10,12 @@ import torch.nn.functional as F
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
 from bitwalk.codec import RoPEBitWalkCodec
-from bitwalk.unified_cell import UnifiedBitWalkCell, UnifiedQwenDesignD, chunked_ce, stage_b_losses
+from bitwalk.unified_cell import UnifiedBitWalkCell, UnifiedQwenDesignD, chunked_ce, chunked_ce_per_seq, stage_b_losses
 from bitwalk.unified_kernels import (
     fused_bit_margin_loss,
     fused_gated_residual_rmsnorm,
     fused_online_ce_sum,
+    fused_online_ce_vec,
     fused_rmsnorm,
     fused_scaled_rope_embed,
     fused_scaled_ste_bitpack,
@@ -392,3 +393,122 @@ def test_rotation_ste_bitpack_exact_and_non_vanishing():
     h = torch.randn(2, 5, 64)
     c_rotn(h, h).H.sum().backward()
     assert c_rotn.W_q.weight.grad is not None and c_rotn.W_q.weight.grad.abs().sum() > 0
+
+
+def _ref_rotation_bitpack(z: torch.Tensor, scale: float = 1.0, eps: float = 1e-6):
+    zs = z.float() * scale
+    on = zs > 0
+    codes = (on.long() << torch.arange(zs.shape[-1], device=zs.device)).sum(-1)
+    q = torch.where(on, 1.0, -1.0)
+    z_norm = zs.norm(dim=-1, keepdim=True).clamp(min=eps)
+    q_norm = q.norm(dim=-1, keepdim=True)
+    z_hat = (zs / z_norm).detach()
+    q_hat = (q / q_norm).detach()
+    r = z_hat + q_hat
+    r = (r / r.norm(dim=-1, keepdim=True).clamp(min=eps)).detach()
+    q_rot = (
+        zs - 2.0 * (zs * r).sum(dim=-1, keepdim=True) * r + 2.0 * (zs * z_hat).sum(dim=-1, keepdim=True) * q_hat
+    ) * (q_norm / z_norm).detach()
+    bits = 0.5 * (q + (q_rot - q_rot.detach()) + 1.0)
+    return codes, bits, zs
+
+
+@CUDA
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("n_bits", [1, 6, 64])
+def test_fused_rotation_bitpack_cuda_parity_and_graph(dtype, n_bits):
+    torch.manual_seed(13)
+    z0 = torch.randn(4, 3, n_bits, device="cuda", dtype=dtype) * 2.5
+    if n_bits == 64:
+        z0[0, 0, 63] = 3.0
+        z0[0, 1, 63] = -3.0
+    z0[3, 0].zero_()
+    gb = torch.randn(4, 3, n_bits, device="cuda")
+    gz = torch.randn(4, 3, n_bits, device="cuda")
+
+    zr = z0.clone().requires_grad_(True)
+    cr, br, zsr = _ref_rotation_bitpack(zr, scale=3.0)
+    ((br * gb).sum() + (zsr * gz).sum()).backward()
+
+    zg = z0.clone().requires_grad_(True)
+    cg, bg, zsg = rotation_ste_bitpack(zg, scale=3.0)
+    ((bg * gb).sum() + (zsg * gz).sum()).backward()
+
+    assert torch.equal(cg, cr) and torch.equal(bg, br) and torch.allclose(zsg, zsr, atol=1e-6)
+    atol = 1e-5 if dtype == torch.float32 else 2e-2
+    assert zg.grad.dtype == dtype and torch.isfinite(zg.grad).all()
+    assert torch.allclose(zg.grad, zr.grad, atol=atol, rtol=atol)
+
+    if dtype == torch.float32 and n_bits == 64:
+        zc = z0.clone().requires_grad_(True)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(2):
+                zc.grad = None
+                _, bc, zsc = rotation_ste_bitpack(zc, scale=3.0)
+                ((bc * gb).sum() + (zsc * gz).sum()).backward()
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            zc.grad = None
+            _, bc, zsc = rotation_ste_bitpack(zc, scale=3.0)
+            ((bc * gb).sum() + (zsc * gz).sum()).backward()
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.allclose(zc.grad, zr.grad, atol=1e-5, rtol=1e-5)
+
+
+@CUDA
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("vocab", [128, 1000, 151936])
+def test_fused_online_ce_vec_cuda_parity_and_graph(dtype, vocab):
+    torch.manual_seed(14)
+    n = 16 if vocab < 100000 else 8
+    logits0 = torch.randn(n, vocab, device="cuda", dtype=dtype)
+    targets = torch.randint(0, vocab, (n,), device="cuda", dtype=torch.int64)
+    targets[0] = -100
+    targets[-1] = -100
+    g_vec = torch.linspace(0.2, 1.5, n, device="cuda", dtype=torch.float32)
+
+    lr = logits0.clone().requires_grad_(True)
+    loss_r = F.cross_entropy(lr.float(), targets, ignore_index=-100, reduction="none")
+    (loss_r * g_vec).sum().backward()
+
+    lg = logits0.clone().requires_grad_(True)
+    loss_g = fused_online_ce_vec(lg, targets)
+    (loss_g * g_vec).sum().backward()
+
+    assert loss_g.shape == (n,) and loss_g.dtype == torch.float32
+    assert torch.allclose(loss_g, loss_r, atol=1e-3, rtol=1e-4)
+    assert lg.grad.dtype == dtype
+    atol = 1e-5 if dtype == torch.float32 else 1e-3
+    assert torch.allclose(lg.grad, lr.grad, atol=atol, rtol=atol)
+    assert (lg.grad[targets == -100] == 0).all()
+
+    if dtype == torch.bfloat16 and vocab == 128:
+        lc = logits0.clone().requires_grad_(True)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(2):
+                lc.grad = None
+                (fused_online_ce_vec(lc, targets) * g_vec).sum().backward()
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            lc.grad = None
+            (fused_online_ce_vec(lc, targets) * g_vec).sum().backward()
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.allclose(lc.grad, lr.grad, atol=1e-3, rtol=1e-3)
+
+    if vocab == 128:
+        h = torch.randn(3, 5, 32, device="cuda", dtype=dtype, requires_grad=True)
+        w = torch.randn(128, 32, device="cuda", dtype=dtype, requires_grad=True)
+        y = torch.randint(0, 128, (3, 5), device="cuda")
+        y[0, :2] = -100
+        y[2, 3:] = -100
+        got_s = chunked_ce_per_seq(h, w, y, chunk_toks=4)
+        ref_s = torch.stack([F.cross_entropy(F.linear(h[b], w).float(), y[b], ignore_index=-100) for b in range(3)])
+        assert torch.allclose(got_s, ref_s, atol=1e-3, rtol=1e-3)

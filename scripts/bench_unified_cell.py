@@ -12,11 +12,13 @@ Strictly independent of Version 2 and SemanticCodec. Does NOT launch automatical
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import random
 import sys
 import time
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -33,6 +35,7 @@ from bitwalk.unified_cell import (  # noqa: E402
     UnifiedOutput,
     UnifiedQwenDesignD,
     chunked_ce,
+    chunked_ce_per_seq,
     estimate_cell_spectral_norm,
     run_qwen_slice,
     stage_b_losses,
@@ -42,6 +45,7 @@ from bitwalk.unified_cell import (  # noqa: E402
 from common import out_path, param_count, save  # noqa: E402
 
 ARMS = ("A", "A_prime", "B", "C", "D")
+TASKS = ("mod97", "s5", "multireg")
 # Operation alphabet for compositional state-machine tasks (disjoint from Version 2 & meanings.py equations).
 OPS = {
     "A": lambda v: (v + 3) % 97,
@@ -49,9 +53,23 @@ OPS = {
     "C": lambda v: (v - 5) % 97,
     "D": lambda v: (v * 3) % 97,
 }
+# Barrington NC^1-complete non-solvable group S_5 (120 elements; 4 generators).
+S5_PERMS = list(itertools.permutations(range(5)))
+S5_IDX = {p: i for i, p in enumerate(S5_PERMS)}
+S5_GENS = {
+    "A": (1, 2, 3, 4, 0),
+    "B": (1, 0, 2, 3, 4),
+    "C": (0, 2, 3, 1, 4),
+    "D": (0, 1, 2, 4, 3),
+}
+S5_MUL = {
+    op: [S5_IDX[tuple(S5_PERMS[cur][g[i]] for i in range(5))] for cur in range(len(S5_PERMS))]
+    for op, g in S5_GENS.items()
+}
 HELD_OUT_PAIRS = {("A", "D"), ("D", "B"), ("A", "C")}
 VAL_SIZE = 500
-DISTINCT_IN_DIST = {1: 384, 2: 1248, 3: 3936, 4: 12384}
+VALID_SEQ_COUNTS = {1: 4, 2: 13, 3: 41, 4: 129}
+DISTINCT_IN_DIST = {length: 96 * cnt for length, cnt in VALID_SEQ_COUNTS.items()}
 MAX_EVAL_PER_LEN = {length: total // 4 for length, total in DISTINCT_IN_DIST.items()}
 EVAL_SPLITS = ("validation", "in_dist", "unseen_pair", "depth_extrap")
 INTERVENTION_NAMES = (
@@ -97,6 +115,24 @@ class MasterAdamW:
         for orig, master in self._pairs:
             if orig.grad is not None:
                 orig.copy_(master)
+
+    def set_lr(self, lr: float) -> None:
+        for g in self.opt.param_groups:
+            g["lr"] = lr
+
+
+def lr_at_step(step: int, total_steps: int, base_lr: float, schedule: str) -> float:
+    """Learning rate schedule: ``constant`` or linear-warmup + cosine decay to ``0.1 * base_lr``."""
+    if schedule == "constant":
+        return base_lr
+    if schedule != "cosine":
+        raise ValueError(f"Unknown lr_schedule {schedule!r}")
+    warmup = max(1, int(0.05 * total_steps))
+    if step <= warmup:
+        return base_lr * step / warmup
+    denom = max(1, total_steps - warmup)
+    frac = min(1.0, max(0.0, (step - warmup) / denom))
+    return base_lr * (0.1 + 0.45 * (1.0 + math.cos(math.pi * frac)))
 
 
 class LoopedQwen(nn.Module):
@@ -195,81 +231,189 @@ def _grad_norm(params: list[torch.nn.Parameter]) -> float:
     return sq**0.5
 
 
+def _step_multireg(v: tuple[int, ...], op: str) -> tuple[int, ...]:
+    r = len(v)
+    if op == "A":
+        return tuple((v[j] + v[(j - 1) % r] + 3) % 97 for j in range(r))
+    if op == "B":
+        return tuple((v[j] * 2 + v[(j + 1) % r] + 1) % 97 for j in range(r))
+    if op == "C":
+        return tuple((v[j] - v[(j - 1) % r] - 5) % 97 for j in range(r))
+    if op == "D":
+        return tuple((v[j] * 3 + v[(j + 1) % r]) % 97 for j in range(r))
+    raise ValueError(f"Unknown op {op!r}")
+
+
+def _task_max_new_tokens(task: str, n_regs: int) -> int:
+    if task == "s5":
+        return 8
+    if task == "multireg":
+        return max(6, 4 * max(2, n_regs) + 2)
+    return 6
+
+
+def _task_max_eval_per_len(task: str, n_regs: int) -> dict[int, int]:
+    if task == "s5":
+        return {length: (120 * cnt) // 4 for length, cnt in VALID_SEQ_COUNTS.items()}
+    if task == "multireg":
+        r = max(2, n_regs)
+        return {length: ((96**r) * cnt) // 4 for length, cnt in VALID_SEQ_COUNTS.items()}
+    return dict(MAX_EVAL_PER_LEN)
+
+
 def sample_program_with_trace(
-    rng: random.Random, min_len: int, max_len: int, unseen_pair: bool = False
-) -> tuple[str, str, int, list[str], list[int]]:
-    """Generates ``(prompt, answer, x0, ops, trace)`` with exact intermediate mod-97 states after each op."""
+    rng: random.Random,
+    min_len: int,
+    max_len: int,
+    unseen_pair: bool = False,
+    task: str = "mod97",
+    n_regs: int = 2,
+) -> tuple[str, str, int | tuple[int, ...], list[str], list]:
+    """Generates ``(prompt, answer, x0, ops, trace)`` for ``mod97``, ``s5``, or coupled ``multireg``."""
+    if task not in TASKS:
+        raise ValueError(f"Unknown task {task!r}")
+    r = max(2, n_regs)
     while True:
-        x0 = rng.randint(1, 96)
         length = rng.randint(min_len, max_len)
         seq = [rng.choice(list(OPS)) for _ in range(length)]
         pairs = set(zip(seq, seq[1:]))
         has_held = bool(pairs & HELD_OUT_PAIRS)
-        if unseen_pair == has_held:
+        if unseen_pair != has_held:
+            continue
+        if task == "mod97":
+            x0 = rng.randint(1, 96)
             v = x0
-            trace: list[int] = []
+            trace: list = []
             for op in seq:
                 v = OPS[op](v)
                 trace.append(v)
             prompt = f"Start: {x0}. Ops: {' '.join(seq)}. Result: "
             return prompt, str(v), x0, seq, trace
+        if task == "s5":
+            x0 = rng.randrange(len(S5_PERMS))
+            v = x0
+            trace = []
+            for op in seq:
+                v = S5_MUL[op][v]
+                trace.append(v)
+            init_s = "".join(map(str, S5_PERMS[x0]))
+            ans_s = "".join(map(str, S5_PERMS[v]))
+            prompt = f"Perm: {init_s}. Ops: {' '.join(seq)}. Result: "
+            return prompt, ans_s, x0, seq, trace
+        # task == "multireg"
+        x0_t = tuple(rng.randint(1, 96) for _ in range(r))
+        v_t = x0_t
+        trace = []
+        for op in seq:
+            v_t = _step_multireg(v_t, op)
+            trace.append(v_t)
+        init_r = ",".join(map(str, x0_t))
+        ans_r = ",".join(map(str, v_t))
+        prompt = f"Regs: {init_r}. Ops: {' '.join(seq)}. Result: "
+        return prompt, ans_r, x0_t, seq, trace
 
 
-def sample_program(rng: random.Random, min_len: int, max_len: int, unseen_pair: bool = False) -> tuple[str, str]:
-    """Generates ``(prompt, answer)`` with modular register updates; holds out ``HELD_OUT_PAIRS`` from training."""
-    prompt, ans, _, _, _ = sample_program_with_trace(rng, min_len, max_len, unseen_pair=unseen_pair)
+def sample_program(
+    rng: random.Random,
+    min_len: int,
+    max_len: int,
+    unseen_pair: bool = False,
+    task: str = "mod97",
+    n_regs: int = 2,
+) -> tuple[str, str]:
+    """Generates ``(prompt, answer)`` with modular/group register updates; holds out ``HELD_OUT_PAIRS`` from training."""
+    prompt, ans, _, _, _ = sample_program_with_trace(
+        rng, min_len, max_len, unseen_pair=unseen_pair, task=task, n_regs=n_regs
+    )
     return prompt, ans
 
 
 def sample_train_program_with_trace(
-    rng: random.Random, min_len: int, max_len: int, exclude: set[str], max_tries: int = 10000
-) -> tuple[str, str, int, list[str], list[int]]:
+    rng: random.Random,
+    min_len: int,
+    max_len: int,
+    exclude: set[str],
+    max_tries: int = 10000,
+    task: str = "mod97",
+    n_regs: int = 2,
+) -> tuple[str, str, int | tuple[int, ...], list[str], list]:
     """Samples an in-distribution training program + exact trace guaranteed disjoint from ``exclude``."""
     for _ in range(max_tries):
-        item = sample_program_with_trace(rng, min_len, max_len, unseen_pair=False)
+        item = sample_program_with_trace(rng, min_len, max_len, unseen_pair=False, task=task, n_regs=n_regs)
         if item[0] not in exclude:
             return item
     raise RuntimeError(f"Failed to draw a non-excluded training program after {max_tries} tries")
 
 
 def sample_train_program(
-    rng: random.Random, min_len: int, max_len: int, exclude: set[str], max_tries: int = 10000
+    rng: random.Random,
+    min_len: int,
+    max_len: int,
+    exclude: set[str],
+    max_tries: int = 10000,
+    task: str = "mod97",
+    n_regs: int = 2,
 ) -> tuple[str, str]:
     """Samples an in-distribution training program guaranteed disjoint from ``exclude`` (eval prompts)."""
-    prompt, ans, _, _, _ = sample_train_program_with_trace(rng, min_len, max_len, exclude, max_tries=max_tries)
+    prompt, ans, _, _, _ = sample_train_program_with_trace(
+        rng, min_len, max_len, exclude, max_tries=max_tries, task=task, n_regs=n_regs
+    )
     return prompt, ans
 
 
-def verify_program_trace(x0: int, seq: list[str], trace: list[int]) -> bool:
-    """Exact deterministic verifier checking every intermediate modular register transition."""
+def verify_program_trace(
+    x0: int | tuple[int, ...], seq: list[str], trace: list, task: str = "mod97"
+) -> bool:
+    """Exact deterministic verifier checking every intermediate transition for ``mod97``, ``s5``, or ``multireg``."""
     if len(seq) != len(trace):
         return False
-    v = x0
-    for op, pred in zip(seq, trace):
-        if op not in OPS:
+    if task == "mod97":
+        v = int(x0)  # type: ignore[arg-type]
+        for op, pred in zip(seq, trace):
+            if op not in OPS:
+                return False
+            v = OPS[op](v)
+            if int(pred) != v:
+                return False
+        return True
+    if task == "s5":
+        v = int(x0)  # type: ignore[arg-type]
+        if not (0 <= v < len(S5_PERMS)):
             return False
-        v = OPS[op](v)
-        if int(pred) != v:
+        for op, pred in zip(seq, trace):
+            if op not in S5_MUL:
+                return False
+            v = S5_MUL[op][v]
+            if int(pred) != v:
+                return False
+        return True
+    if task == "multireg":
+        if not isinstance(x0, tuple):
             return False
-    return True
+        v_t = tuple(int(c) for c in x0)
+        for op, pred in zip(seq, trace):
+            if op not in OPS or len(pred) != len(v_t):
+                return False
+            v_t = _step_multireg(v_t, op)
+            if tuple(int(c) for c in pred) != v_t:
+                return False
+        return True
+    raise ValueError(f"Unknown task {task!r}")
 
 
-def op_token_positions(tok, x0: int, seq: list[str]) -> list[int]:
+def op_token_positions(tok, x0, seq: list[str], prompt: str | None = None) -> list[int]:
     """Returns the causal token index corresponding to each op ``seq[t]`` inside the prompt."""
+    head = prompt.split("Ops: ", 1)[0] if prompt is not None else f"Start: {x0}. "
     pos = []
     for t in range(len(seq)):
-        prefix = f"Start: {x0}. Ops: {' '.join(seq[: t + 1])}"
+        prefix = f"{head}Ops: {' '.join(seq[: t + 1])}"
         pos.append(len(tok(prefix, add_special_tokens=False).input_ids) - 1)
     return pos
 
 
 def per_seq_ce(hidden: torch.Tensor, lm_head_weight: torch.Tensor, shift_lbl: torch.Tensor, chunk_toks: int = 256) -> torch.Tensor:
-    """Exact FP32 chunked mean CE per sequence ``(B,)`` using ``fused_online_ce_sum`` (zero ``(B, L, V)`` buffer)."""
-    return torch.stack(
-        [chunked_ce(hidden[b : b + 1], lm_head_weight, shift_lbl[b : b + 1], chunk_toks=chunk_toks)
-         for b in range(hidden.shape[0])],
-        dim=0,
-    )
+    """Exact vectorized FP32 chunked mean CE per sequence ``(B,)`` using ``fused_online_ce_vec``."""
+    return chunked_ce_per_seq(hidden, lm_head_weight, shift_lbl, chunk_toks=chunk_toks)
 
 
 def self_distill_loss(deep_hiddens: list[torch.Tensor]) -> torch.Tensor:
@@ -281,7 +425,11 @@ def self_distill_loss(deep_hiddens: list[torch.Tensor]) -> torch.Tensor:
 
 
 def state_supervision_loss(
-    hidden: torch.Tensor, probe: nn.Module, batch_positions: list[list[int]], batch_traces: list[list[int]]
+    hidden: torch.Tensor,
+    probe: nn.Module,
+    batch_positions: list[list[int]],
+    batch_traces: list[list],
+    task: str = "mod97",
 ) -> torch.Tensor:
     """Strictly causal step-by-step intermediate-state CE loss (T× denser supervision than final answer token)."""
     hs, ys = [], []
@@ -292,8 +440,36 @@ def state_supervision_loss(
     if not hs:
         return hidden.new_zeros((), dtype=torch.float32)
     h_cat = torch.stack(hs, dim=0).float()
+    logits = probe(h_cat)
+    if task == "multireg":
+        r = len(ys[0])
+        y_cat = torch.tensor(ys, device=hidden.device, dtype=torch.int64).reshape(-1)
+        return F.cross_entropy(logits.reshape(-1, 97), y_cat)
     y_cat = torch.tensor(ys, device=hidden.device, dtype=torch.int64)
-    return F.cross_entropy(probe(h_cat), y_cat)
+    return F.cross_entropy(logits, y_cat)
+
+
+def fit_depth_scaling(acc_by_k: dict[int, float], eps: float = 1e-4) -> dict[str, float]:
+    """OLS fit of ``log(max(1 - acc, eps)) = c - beta_k * log(K)`` across evaluated depths ``K``."""
+    if len(acc_by_k) < 2:
+        return {"beta_k": 0.0, "r2": 0.0, "delta_acc": 0.0}
+    ks = sorted(acc_by_k)
+    xs = [math.log(k) for k in ks]
+    ys = [math.log(max(1.0 - acc_by_k[k], eps)) for k in ks]
+    xm = sum(xs) / len(xs)
+    ym = sum(ys) / len(ys)
+    sxx = sum((x - xm) ** 2 for x in xs)
+    sxy = sum((x - xm) * (y - ym) for x, y in zip(xs, ys))
+    syy = sum((y - ym) ** 2 for y in ys)
+    slope = sxy / sxx if sxx > 1e-12 else 0.0
+    intercept = ym - slope * xm
+    ss_res = sum((y - (intercept + slope * x)) ** 2 for x, y in zip(xs, ys))
+    r2 = 1.0 - ss_res / syy if syy > 1e-12 else (1.0 if abs(sxy) <= 1e-12 else 0.0)
+    return {
+        "beta_k": round(-slope, 4),
+        "r2": round(max(0.0, min(1.0, r2)), 4),
+        "delta_acc": round(acc_by_k[ks[-1]] - acc_by_k[ks[0]], 4),
+    }
 
 
 def _prompt_len(prompt: str) -> int:
@@ -308,6 +484,8 @@ def build_split(
     unseen_pair: bool = False,
     exclude: set[str] | None = None,
     max_per_len: dict[int, int] | None = None,
+    task: str = "mod97",
+    n_regs: int = 2,
 ) -> list[tuple[str, str]]:
     rng, seen, rows = random.Random(seed), set(exclude or ()), []
     counts = {length: 0 for length in range(min_len, max_len + 1)}
@@ -320,7 +498,7 @@ def build_split(
         if not avail:
             raise ValueError(f"Requested {n} prompts exceeds per-length caps {max_per_len}")
         length = rng.choice(avail)
-        p, a = sample_program(rng, length, length, unseen_pair=unseen_pair)
+        p, a = sample_program(rng, length, length, unseen_pair=unseen_pair, task=task, n_regs=n_regs)
         if p not in seen:
             seen.add(p)
             counts[length] += 1
@@ -328,33 +506,39 @@ def build_split(
     return rows
 
 
-def build_splits(n_eval: int, n_val: int | None = None) -> dict[str, list[tuple[str, str]]]:
+def build_splits(
+    n_eval: int, n_val: int | None = None, task: str = "mod97", n_regs: int = 2
+) -> dict[str, list[tuple[str, str]]]:
     n_val = min(VAL_SIZE, n_eval) if n_val is None else n_val
     total = n_val + n_eval
-    if total > sum(MAX_EVAL_PER_LEN.values()):
+    caps = _task_max_eval_per_len(task, n_regs)
+    if total > sum(caps.values()):
         raise ValueError(
-            f"validation ({n_val}) + in_dist ({n_eval}) exceeds 25% cap ({sum(MAX_EVAL_PER_LEN.values())})"
+            f"validation ({n_val}) + in_dist ({n_eval}) exceeds 25% cap ({sum(caps.values())})"
         )
     # Split the 25% per-length cap proportionally so validation and in_dist keep the same length mix.
-    val_cap = {length: (cap * n_val) // max(1, total) for length, cap in MAX_EVAL_PER_LEN.items()}
+    val_cap = {length: (cap * n_val) // max(1, total) for length, cap in caps.items()}
     deficit = max(0, n_val - sum(val_cap.values()))
     for length in (4, 3, 2, 1):
-        add = min(deficit, MAX_EVAL_PER_LEN[length] - val_cap[length])
+        add = min(deficit, caps[length] - val_cap[length])
         val_cap[length] += add
         deficit -= add
-    val_rows = build_split("eval-val", n_val, 1, 4, unseen_pair=False, max_per_len=val_cap)
-    used = {length: 0 for length in MAX_EVAL_PER_LEN}
+    val_rows = build_split(
+        "eval-val", n_val, 1, 4, unseen_pair=False, max_per_len=val_cap, task=task, n_regs=n_regs
+    )
+    used = {length: 0 for length in caps}
     for p, _ in val_rows:
         used[_prompt_len(p)] += 1
-    id_cap = {length: MAX_EVAL_PER_LEN[length] - used[length] for length in MAX_EVAL_PER_LEN}
+    id_cap = {length: caps[length] - used[length] for length in caps}
     id_rows = build_split(
-        "eval-id", n_eval, 1, 4, unseen_pair=False, exclude={p for p, _ in val_rows}, max_per_len=id_cap
+        "eval-id", n_eval, 1, 4, unseen_pair=False, exclude={p for p, _ in val_rows},
+        max_per_len=id_cap, task=task, n_regs=n_regs,
     )
     return {
         "validation": val_rows,
         "in_dist": id_rows,
-        "unseen_pair": build_split("eval-comp", n_eval, 2, 4, unseen_pair=True),
-        "depth_extrap": build_split("eval-deep", n_eval, 5, 8, unseen_pair=False),
+        "unseen_pair": build_split("eval-comp", n_eval, 2, 4, unseen_pair=True, task=task, n_regs=n_regs),
+        "depth_extrap": build_split("eval-deep", n_eval, 5, 8, unseen_pair=False, task=task, n_regs=n_regs),
     }
 
 
@@ -378,7 +562,14 @@ def mcnemar(hits_a: Sequence[bool], hits_b: Sequence[bool]) -> tuple[int, int, f
     return only_a, only_b, p
 
 
-def make_model(model_id: str, arm: str, chunk_size: int, allow_download: bool, quant_mode: str = "ste") -> tuple:
+def make_model(
+    model_id: str,
+    arm: str,
+    chunk_size: int,
+    allow_download: bool,
+    quant_mode: str = "ste",
+    use_step_emb: bool = False,
+) -> tuple:
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -404,7 +595,7 @@ def make_model(model_id: str, arm: str, chunk_size: int, allow_download: bool, q
     mode = "continuous" if arm == "C" else "hybrid"
     wrapped = UnifiedQwenDesignD(
         lm.base_model.model, prelude=10, mid_end=14, d_w=256, heads=8, m_b=4, m_c=4, d_code=256,
-        mode=mode, chunk_size=chunk_size, share_mid_kv=False, quant_mode=quant_mode,
+        mode=mode, chunk_size=chunk_size, share_mid_kv=False, quant_mode=quant_mode, use_step_emb=use_step_emb,
     )
     return tok, lm, wrapped
 
@@ -423,50 +614,86 @@ def collate_qa(tok, pairs: list[tuple[str, str]], device: torch.device) -> tuple
 
 
 @torch.no_grad()
-def evaluate_split(tok, lm, wrapped, rows: list[tuple[str, str]], K: int, iv: dict[str, bool], batch: int = 32) -> dict:
+def evaluate_split(
+    tok, lm, wrapped, rows: list[tuple[str, str]], K: int, iv: dict[str, bool], batch: int = 32, max_new_tokens: int = 6
+) -> dict:
+    """Zero-padding length-bucketed cached greedy eval (exact for any ``chunk_size`` & preserves ``rows`` order)."""
+    if not rows:
+        return {"acc": 0.0, "hits": []}
     device = next(lm.parameters()).device
-    correct, metrics = [], []
+    eos = tok.eos_token_id
+    correct = [False] * len(rows)
+    metric_sums: dict[str, float] = {}
+    metric_weight = 0
     lm.eval()
     if wrapped is not None:
         wrapped.eval()
-    for i in range(0, len(rows), batch):
-        chunk = rows[i : i + batch]
-        p_ids = [tok(p, add_special_tokens=False).input_ids for p, _ in chunk]
-        # Left-pad prompts for batched greedy generation.
-        wide = max(map(len, p_ids))
-        eos = tok.eos_token_id
-        ids = torch.tensor([[eos] * (wide - len(p)) + p for p in p_ids], device=device)
-        mask = torch.tensor([[0] * (wide - len(p)) + [1] * len(p) for p in p_ids], device=device)
-        cur_ids, cur_mask = ids, mask
-        made = [[] for _ in chunk]
-        for step_idx in range(6):
-            if wrapped is None or isinstance(wrapped, MatchedMLPControl):
-                logits = lm(input_ids=cur_ids, attention_mask=cur_mask, logits_to_keep=1).logits[:, -1]
-            else:
-                out = wrapped(input_ids=cur_ids, attention_mask=cur_mask, K=K, interventions=iv)
-                logits = F.linear(out.hidden[:, -1], wrapped.lm.lm_head.weight)
-                if step_idx == 0 and out.z_by_k:
-                    metrics.append(workspace_metrics(out.codes_by_k[-1], out.z_by_k[-1]))
-            nxt = logits.argmax(dim=-1)
-            for b, tid in enumerate(nxt.tolist()):
-                made[b].append(tid)
-            cur_ids = torch.cat([cur_ids, nxt[:, None]], dim=1)
-            cur_mask = torch.cat([cur_mask, torch.ones_like(nxt[:, None])], dim=1)
-        for (_, truth), toks in zip(chunk, made):
-            if eos in toks:
-                toks = toks[: toks.index(eos)]
-            correct.append(tok.decode(toks).strip() == truth)
-    summary = {"acc": sum(correct) / len(correct), "hits": correct}
-    if metrics:
-        for k in metrics[0]:
-            summary[k] = sum(m[k] for m in metrics) / len(metrics)
+
+    all_p_ids = [tok(p, add_special_tokens=False).input_ids for p, _ in rows]
+    buckets: dict[int, list[int]] = defaultdict(list)
+    for idx, p_ids in enumerate(all_p_ids):
+        buckets[len(p_ids)].append(idx)
+
+    is_plain = wrapped is None or isinstance(wrapped, MatchedMLPControl)
+    for p_len in sorted(buckets):
+        idxs_all = buckets[p_len]
+        for i in range(0, len(idxs_all), batch):
+            idxs = idxs_all[i : i + batch]
+            ids = torch.tensor([all_p_ids[j] for j in idxs], device=device)
+            made = [[] for _ in idxs]
+            done = [False] * len(idxs)
+            cache = None
+            cur_ids = ids
+            for step_idx in range(max_new_tokens):
+                if is_plain:
+                    out_lm = lm(input_ids=cur_ids, past_key_values=cache, use_cache=True, logits_to_keep=1)
+                    logits = out_lm.logits[:, -1]
+                    cache = out_lm.past_key_values
+                else:
+                    out = wrapped(input_ids=cur_ids, K=K, cache=cache, use_cache=True, interventions=iv)
+                    logits = F.linear(out.hidden[:, -1], wrapped.lm.lm_head.weight)
+                    cache = out.cache
+                    if step_idx == 0 and out.z_by_k:
+                        wm = workspace_metrics(out.codes_by_k[-1], out.z_by_k[-1])
+                        w_sz = len(idxs)
+                        for k2, v2 in wm.items():
+                            metric_sums[k2] = metric_sums.get(k2, 0.0) + v2 * w_sz
+                        metric_weight += w_sz
+                nxt = logits.argmax(dim=-1)
+                for b, tid in enumerate(nxt.tolist()):
+                    if not done[b]:
+                        made[b].append(tid)
+                        if tid == eos:
+                            done[b] = True
+                if all(done):
+                    break
+                cur_ids = nxt[:, None]
+            for orig_idx, toks in zip(idxs, made):
+                if eos in toks:
+                    toks = toks[: toks.index(eos)]
+                correct[orig_idx] = tok.decode(toks).strip() == rows[orig_idx][1]
+
+    summary: dict = {"acc": sum(correct) / len(correct), "hits": correct}
+    if metric_weight > 0:
+        for k2, total_v in metric_sums.items():
+            summary[k2] = total_v / metric_weight
     return summary
 
 
 def train_arm(arm: str, seed: int, args) -> dict:
     random.seed(seed)
     torch.manual_seed(seed)
-    tok, lm, wrapped = make_model(args.model_id, arm, args.chunk_size, args.allow_download, quant_mode=args.quant_mode)
+    task = getattr(args, "task", "mod97")
+    n_regs = getattr(args, "n_regs", 2)
+    lr_schedule = getattr(args, "lr_schedule", "constant")
+    step_emb = getattr(args, "step_emb", False)
+    eval_ks = tuple(getattr(args, "eval_ks", (1, 2, 4)))
+    if step_emb:
+        tok, lm, wrapped = make_model(
+            args.model_id, arm, args.chunk_size, args.allow_download, quant_mode=args.quant_mode, use_step_emb=True
+        )
+    else:
+        tok, lm, wrapped = make_model(args.model_id, arm, args.chunk_size, args.allow_download, quant_mode=args.quant_mode)
     lm.train()
     if wrapped is not None:
         wrapped.train()
@@ -474,7 +701,8 @@ def train_arm(arm: str, seed: int, args) -> dict:
     is_design_d = isinstance(wrapped, UnifiedQwenDesignD)
     is_looped = isinstance(wrapped, (UnifiedQwenDesignD, LoopedQwen))
     d_llm = lm.base_model.model.config.hidden_size
-    state_probe = nn.Linear(d_llm, 97).to(device=device, dtype=torch.float32) if args.w_state > 0 else None
+    probe_dim = 120 if task == "s5" else (max(2, n_regs) * 97 if task == "multireg" else 97)
+    state_probe = nn.Linear(d_llm, probe_dim).to(device=device, dtype=torch.float32) if args.w_state > 0 else None
     lora_params = [p for p in lm.parameters() if p.requires_grad]
     extra_params = (
         list(wrapped.cell.parameters()) if is_design_d
@@ -485,7 +713,7 @@ def train_arm(arm: str, seed: int, args) -> dict:
     opt = MasterAdamW(params, lr=args.lr)
     rng = random.Random(f"train-{seed}")
 
-    splits = build_splits(args.n_eval)
+    splits = build_splits(args.n_eval) if (task == "mod97" and n_regs == 2) else build_splits(args.n_eval, task=task, n_regs=n_regs)
     forbidden = {p for p, _ in splits["validation"]} | {p for p, _ in splits["in_dist"]}
 
     need_deep = args.w_deep > 0 or args.w_distill > 0 or (is_design_d and args.w_halt > 0)
@@ -495,7 +723,13 @@ def train_arm(arm: str, seed: int, args) -> dict:
     logs = []
     t0 = time.time()
     for step in range(1, args.steps + 1):
-        items = [sample_train_program_with_trace(rng, 1, 4, forbidden) for _ in range(args.batch)]
+        cur_lr = lr_at_step(step, args.steps, args.lr, lr_schedule)
+        if lr_schedule != "constant":
+            opt.set_lr(cur_lr)
+        if task == "mod97" and n_regs == 2:
+            items = [sample_train_program_with_trace(rng, 1, 4, forbidden) for _ in range(args.batch)]
+        else:
+            items = [sample_train_program_with_trace(rng, 1, 4, forbidden, task=task, n_regs=n_regs) for _ in range(args.batch)]
         pairs = [(p, a) for p, a, _, _, _ in items]
         ids, lbl, mask = collate_qa(tok, pairs, device)
         shift_lbl = lbl[:, 1:]
@@ -535,9 +769,9 @@ def train_arm(arm: str, seed: int, args) -> dict:
                 # Ensure at least one intermediate step k in [k_min, K-2] remains free so halt_head receives gradient.
                 loss = loss + args.w_halt * stage_d_halt_loss(losses_k, out.halt_probs, K_min=min(2, max(0, K - 2)))
         if state_probe is not None and h_for_probe is not None:
-            b_pos = [op_token_positions(tok, x0, seq) for _, _, x0, seq, _ in items]
+            b_pos = [op_token_positions(tok, x0, seq, prompt=p) for p, _, x0, seq, _ in items]
             b_tr = [tr for _, _, _, _, tr in items]
-            loss = loss + args.w_state * state_supervision_loss(h_for_probe, state_probe, b_pos, b_tr)
+            loss = loss + args.w_state * state_supervision_loss(h_for_probe, state_probe, b_pos, b_tr, task=task)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         gn_lora = _grad_norm(lora_params)
@@ -550,6 +784,8 @@ def train_arm(arm: str, seed: int, args) -> dict:
                 "gn_total": round(gn_total, 4), "gn_lora": round(gn_lora, 4),
                 "gn_extra": round(gn_extra, 4), "h_rms": round(h_mid_rms, 4),
             }
+            if lr_schedule != "constant":
+                row["lr"] = round(cur_lr, 8)
             if is_design_d:
                 row["g_out"] = round(wrapped.cell.g_out.item(), 4)
                 if out is not None and out.z_by_k and out.codes_by_k:
@@ -563,10 +799,12 @@ def train_arm(arm: str, seed: int, args) -> dict:
             logs.append(row)
             print(f"  arm={arm} seed={seed}: {row}", flush=True)
 
-    ks = (2,) if not is_looped else (1, 2, 4)
+    max_new = _task_max_new_tokens(task, n_regs)
+    ev_kw = {"max_new_tokens": max_new} if max_new != 6 else {}
+    ks = (2,) if not is_looped else eval_ks
     eval_out: dict[str, dict] = {}
     for sname, srows in splits.items():
-        eval_out[sname] = {f"K={k}": evaluate_split(tok, lm, wrapped, srows, k, {}) for k in ks}
+        eval_out[sname] = {f"K={k}": evaluate_split(tok, lm, wrapped, srows, k, {}, **ev_kw) for k in ks}
     chosen_k = choose_k(eval_out["validation"], ks)
     if is_design_d:
         eval_out["interventions"] = {
@@ -579,12 +817,13 @@ def train_arm(arm: str, seed: int, args) -> dict:
                     splits["unseen_pair"][: min(256, args.n_eval)],
                     chosen_k,
                     {} if iv_name == "none" else {iv_name: True},
+                    **ev_kw,
                 ).items()
                 if k2 != "hits"
             }
             for iv_name in INTERVENTION_NAMES
         }
-    return {
+    rec = {
         "arm": arm,
         "seed": seed,
         "chosen_k": chosen_k,
@@ -593,6 +832,12 @@ def train_arm(arm: str, seed: int, args) -> dict:
         "logs": logs,
         "eval": eval_out,
     }
+    if is_looped:
+        rec["scaling"] = {
+            s: fit_depth_scaling({int(kl.split("=")[1]): v["acc"] for kl, v in eval_out[s].items()})
+            for s in EVAL_SPLITS
+        }
+    return rec
 
 
 def profile_hardware(args) -> dict:
@@ -717,6 +962,23 @@ def format_report(records: list[dict]) -> str:
     else:
         lines.append("_No paired D vs C/B/A runs available._")
 
+    scaling_rows = []
+    for r in ordered:
+        sc = r.get("scaling")
+        if not sc:
+            continue
+        for split in ("unseen_pair", "depth_extrap"):
+            if split in sc:
+                m = sc[split]
+                scaling_rows.append(
+                    f"| {r['arm']} | {r['seed']} | {split} | {m['beta_k']:.4f} | {m['r2']:.4f} | {m['delta_acc']:+.4f} |"
+                )
+    if scaling_rows:
+        lines.extend(["", "## Empirical Depth-Scaling Summary", ""])
+        lines.append("| Arm | Seed | Split | beta_K | R^2 | delta_acc |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        lines.extend(scaling_rows)
+
     lines.extend([
         "",
         "Note: Three seeds are few, so run-to-run variation is only roughly estimated; "
@@ -734,8 +996,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--steps", type=int, default=4000)
     parser.add_argument("--batch", type=int, default=16)
     parser.add_argument("--n_eval", type=int, default=1500, help="McNemar-powered default (>=1301 for +3pp @ 80%% power)")
+    parser.add_argument("--task", default="mod97", choices=list(TASKS), help="Formal task family: mod97, s5 (NC^1-complete), or multireg (capacity scaling)")
+    parser.add_argument("--n_regs", type=int, default=2, help="Number of coupled mod-97 registers for --task multireg")
+    parser.add_argument("--eval_ks", nargs="+", type=int, default=[1, 2, 4], help="Recurrent depths evaluated for looped arms & beta_K fit")
     parser.add_argument("--chunk_size", type=int, default=1, help="1=Topology 2 per-token causal, >1=Topology 6 chunked (16 recommended for scaling)")
     parser.add_argument("--quant_mode", default="ste", choices=["ste", "rotation"], help="Discrete estimator: sigmoid-STE or SO(N) rotation trick")
+    parser.add_argument("--step_emb", action="store_true", help="Add zero-initialized loop-step embedding inside UnifiedBitWalkCell")
+    parser.add_argument("--lr_schedule", default="constant", choices=["constant", "cosine"], help="LR schedule: constant or 5%% warmup + cosine decay")
     parser.add_argument("--w_deep", type=float, default=0.0, help="Intermediate-loop CE deep supervision weight (0=off)")
     parser.add_argument("--w_distill", type=float, default=0.0, help="High-K to low-K self-distillation cosine weight (0=off)")
     parser.add_argument("--w_state", type=float, default=0.0, help="Causal per-op intermediate-state probe CE weight (0=off)")
@@ -751,12 +1018,17 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if not (1 <= args.k_min <= args.k_max):
         parser.error(f"Require 1 <= k_min ({args.k_min}) <= k_max ({args.k_max})")
+    if not args.eval_ks or any(k < 1 for k in args.eval_ks):
+        parser.error("Require --eval_ks to be non-empty positive integers")
 
     if args.dry_run:
-        splits = build_splits(args.n_eval)
+        splits = build_splits(args.n_eval, task=args.task, n_regs=args.n_regs)
         forbidden = {p for p, _ in splits["validation"]} | {p for p, _ in splits["in_dist"]}
         rng = random.Random("dry-run")
-        sample_tr = [sample_train_program_with_trace(rng, 1, 4, forbidden) for _ in range(256)]
+        sample_tr = [
+            sample_train_program_with_trace(rng, 1, 4, forbidden, task=args.task, n_regs=args.n_regs)
+            for _ in range(256)
+        ]
         mlp_p = param_count(MatchedMLPControl(896).parameters())
         print(json.dumps({
             "dry_run": True,
@@ -765,7 +1037,7 @@ def main(argv: list[str] | None = None) -> None:
             "eval_val_count": len(splits["validation"]),
             "eval_id_count": len(splits["in_dist"]),
             "train_eval_overlap": len({p for p, *_ in sample_tr} & forbidden),
-            "trace_verified": all(verify_program_trace(x0, seq, tr) for _, _, x0, seq, tr in sample_tr),
+            "trace_verified": all(verify_program_trace(x0, seq, tr, task=args.task) for _, _, x0, seq, tr in sample_tr),
             "sample_val": splits["validation"][0],
             "sample_id": splits["in_dist"][0],
             "sample_comp": splits["unseen_pair"][0],

@@ -32,7 +32,7 @@ Implemented **Design D (`10 + 4K + 10`)** on `Qwen2.5-Coder-0.5B-Instruct` (`494
   - `C`: `UnifiedQwenDesignD(..., mode="continuous")` (twin continuous streams, `5,418,498` params, **`-0.31%`** vs `D`)
   - `D`: `UnifiedQwenDesignD(..., mode="hybrid")` (`4 × int64` discrete + `4 × 256` continuous, `5,435,202` params)
 
-All **89/89 unified tests pass** in `10.98s`:
+All **115/115 unified tests pass** in `21.19s`:
 ```bash
 .venv/bin/python -m pytest tests/test_unified_cell.py tests/test_unified_kernels.py tests/test_bench_unified_cell.py tests/test_bench_unified_runs.py -v
 ```
@@ -42,12 +42,12 @@ All **89/89 unified tests pass** in `10.98s`:
 ## 3. Exact File Map (Uncommitted Working Tree)
 
 ### Prototype 1 files (ready & verified)
-- `bitwalk/unified_cell.py` — `RMSNorm` (uses fused kernel), `UnifiedBitWalkCell` (`hybrid`/`continuous`/`discrete`, `chunk_size=1` Topology 2 & `chunk_size>1` Topology 6, `quant_mode="ste"|"rotation"`, split `W_gu`/`W_gs` zero-concat gate, GQA `enable_gqa=True` `_causal_mem_xattn` with `is_causal=True` fast path & `m_mask` support, bounded 64-entry mask cache, causal interventions, `disable_disc` cutting `block_cont` context), `DesignDCache` (incl. `M_mask_hist`), `run_qwen_slice(..., layer_idx=start)`, `UnifiedQwenDesignD` (keeps `codec`, `norm_q`, `W_q`, `halt_head` in FP32 even on BF16 Qwen), `stage_b_losses`, `stage_d_halt_loss`, `chunked_ce`, `workspace_metrics`, `estimate_cell_spectral_norm`.
-- `bitwalk/unified_kernels.py` — 6 fused CUDA/Triton kernels (100% CUDA-Graph-capture safe, zero host sync, exact PyTorch CPU/non-Triton fallbacks) + `rotation_ste_bitpack` (SO(N) Householder-pair rotation trick directly on `z`).
-- `scripts/bench_unified_cell.py` — Arms `A`, `A_prime`, `B`, `C`, `D`; modular `mod 97` program task with held-out pairs `{("A","D"), ("D","B"), ("A","C")}`, lengths `1..4` train / `5..8` depth extrap; **leak-free training** (`sample_train_program_with_trace` excludes `in_dist` eval prompts); `LoopedQwen` (Arm `B`, supports `return_deep=True`); `verify_program_trace`; `op_token_positions`; `per_seq_ce`; `self_distill_loss`; `state_supervision_loss`; `--dry_run`; `--profile`; optional scaling flags (all default off).
-- `tests/test_unified_cell.py` — 40 tests (theorems 1–3, exact zero-gate identity, KV-cache parity `n=1` & `n>1` with/without left-padding, `attention_mask` applied to workspace memory, `disable_disc` cutting `block_cont` context, checkpointed STE grad flow, Stage B/D losses, interventions, `<1%` param parity).
-- `tests/test_unified_kernels.py` — 34 tests (FP32 & BF16 fwd+bwd parity for all 6 kernels incl. `V=151,936`, `-100` & all-ignored rows, strided slices, `N=1,6,64` sign-bit-63 packing, `out_dtype=bf16` RoPE embed with FP32 STE grads, simultaneous CUDA-Graph capture+replay of fwd+bwd across all 6 kernels, end-to-end BF16 `UnifiedQwenDesignD` on CUDA, FP32 precision guards, `rotation_ste_bitpack` exactness & non-vanishing grads at `|z|=10`).
-- `tests/test_bench_unified_cell.py` — 3 tests (leak-free `in_dist` exclusion, Arm `B` `LoopedQwen` parity/cache/no-cell check, end-to-end combo step with trace verifier, `op_token_positions`, `per_seq_ce`, detached `self_distill_loss`, `LoopedQwen(..., return_deep=True)`, `rotation` + `chunk_size=4` + all losses, non-mutating `estimate_cell_spectral_norm`).
+- `bitwalk/unified_cell.py` — `RMSNorm` (uses fused kernel), `UnifiedBitWalkCell` (`hybrid`/`continuous`/`discrete`, `chunk_size=1` Topology 2 & `chunk_size>1` Topology 6, `quant_mode="ste"|"rotation"`, optional zero-init `use_step_emb`/`max_steps`, split `W_gu`/`W_gs` zero-concat gate, GQA `enable_gqa=True` `_causal_mem_xattn` with `is_causal=True` fast path, `m_mask` support, deduplicated `_build_masked_allow`, incremental `kv_cached` updates, bounded 64-entry mask cache, causal interventions, `disable_disc` cutting `block_cont` context), `DesignDCache` (incl. `M_mask_hist` & `KV_mem_hist`), `run_qwen_slice(..., layer_idx=start)`, `UnifiedQwenDesignD` (keeps `codec`, `norm_q`, `W_q`, `halt_head` in FP32 even on BF16 Qwen; fixes checkpoint closure `step_i=k`), `stage_b_losses`, `stage_d_halt_loss`, `chunked_ce`, `chunked_ce_per_seq`, `workspace_metrics` (incl. `margin_band_frac`), `estimate_cell_spectral_norm`.
+- `bitwalk/unified_kernels.py` — 8 fused CUDA/Triton kernels (100% CUDA-Graph-capture safe, zero host sync, exact PyTorch CPU/non-Triton fallbacks): `fused_rmsnorm`, `fused_gated_residual_rmsnorm`, `fused_scaled_ste_bitpack`, `rotation_ste_bitpack` (fused SO(N) Householder-pair backward), `fused_bit_margin_loss`, `fused_scaled_rope_embed`, `fused_online_ce_sum`, and `fused_online_ce_vec` (per-row FP32 CE vector for `chunked_ce_per_seq`).
+- `scripts/bench_unified_cell.py` — Arms `A`, `A_prime`, `B`, `C`, `D`; formal scaling task suite (`--task mod97|s5|multireg`, `--n_regs`), held-out pairs `{("A","D"), ("D","B"), ("A","C")}`, lengths `1..4` train / `5..8` depth extrap; **leak-free training**; zero-pad length-bucketed cached `evaluate_split` (fixes `chunk_size > 1` left-pad chunk-boundary shift & unlocks `is_causal=True`); `MasterAdamW.set_lr` + `lr_at_step` (`constant` / `cosine`); `LoopedQwen` (Arm `B`, supports `return_deep=True`); `verify_program_trace`; `op_token_positions`; vectorized `per_seq_ce`; `self_distill_loss`; `state_supervision_loss`; `fit_depth_scaling` (`beta_K`, `R^2`, `delta_acc`); `--dry_run`; `--profile`; optional scaling flags (all default off).
+- `tests/test_unified_cell.py` — 48 tests (theorems 1–3, exact zero-gate identity, KV-cache parity `n=1` & `n>1` with/without left-padding, incremental `KV_mem_hist` parity across chunk boundaries for `hybrid`/`continuous`, zero-init `use_step_emb` identity & distinct checkpointed grads, `margin_band_frac`, `attention_mask` applied to workspace memory, `disable_disc` cutting `block_cont` context, checkpointed STE grad flow, Stage B/D losses, interventions, `<1%` param parity).
+- `tests/test_unified_kernels.py` — 48 tests (FP32 & BF16 fwd+bwd parity for all 8 kernels incl. `V=151,936`, `-100` & all-ignored rows, strided slices, `N=1,6,64` sign-bit-63 packing, `out_dtype=bf16` RoPE embed with FP32 STE grads, simultaneous CUDA-Graph capture+replay, end-to-end BF16 `UnifiedQwenDesignD` on CUDA, FP32 precision guards, `rotation_ste_bitpack` exactness/CUDA-Graph/non-vanishing grads at `|z|=10`, `fused_online_ce_vec` & `chunked_ce_per_seq` parity/CUDA-Graph).
+- `tests/test_bench_unified_cell.py` — 7 tests (leak-free `in_dist` exclusion, Arm `B` `LoopedQwen` parity/cache/no-cell check, end-to-end combo step with trace verifier, zero-pad cached `evaluate_split` == unpadded `batch=1`, `s5` & `multireg` generators/verifiers/probes/splits, `fit_depth_scaling`, `cosine` LR, report rendering).
 - `tests/test_bench_unified_runs.py` — 12 tests (`MasterAdamW`, resume-safe `.partial.json`, validation-only `K` selection, 25% length cap, disjoint splits, exact `mcnemar`, all 5 arms tiny-CPU training smoke).
 
 ### Prior uncommitted files (pre-existing, do not alter unless asked)
@@ -86,8 +86,10 @@ Measured on `NVIDIA GeForce RTX 5070` (GPU at 84–88% util from concurrent jobs
 | `bit_margin_loss` `(32768×64 fp32)` | 0.358 ms / 164.0 MB | 0.168 ms / 116.0 MB | **2.13×** | **-48.0 MB** |
 | `scaled_rope_embed` `(32768×256 bf16)` | 1.622 ms / 152.6 MB | 0.530 ms / 88.6 MB | **3.06×** | **-64.0 MB** |
 | `online_ce` `(128×151936 bf16)` | 2.560 ms / 417.2 MB | 0.315 ms / 232.6 MB | **8.13×** | **-184.6 MB** |
+| `rotation_ste_bitpack` `(32768×64 fp32)` | 0.491 ms / 98.8 MB | 0.188 ms / 56.3 MB | **2.61×** | **-42.5 MB** |
+| `chunked_ce_per_seq` `(B=16, 256v, 152k bf16)` | 21.417 ms / 330.1 MB | 2.247 ms / 255.6 MB | **9.53×** | **-74.6 MB** |
 
-*(For `scaled_rope_embed` in `bf16`, backward uses BF16 tensor-core matmul with cosine similarity `> 0.9999` vs FP32 reference; FP32 outputs run exact FP32 cuBLAS matmul to `atol=1e-4, rtol=1e-3`.)*
+*(For `scaled_rope_embed` in `bf16`, backward uses BF16 tensor-core matmul with cosine similarity `> 0.9999` vs FP32 reference; FP32 outputs run exact FP32 cuBLAS matmul to `atol=1e-4, rtol=1e-3`. Incremental `KV_mem_hist` decode matched full `kv_proj(M_full)` to `0.000e+00` in BF16 at `L=1024`; latency was parity `1.92 ms` because `B=1` decode is launch-bound at `L=1024`.)*
 
 ---
 
@@ -109,12 +111,17 @@ Measured on `NVIDIA GeForce RTX 5070` (GPU at 84–88% util from concurrent jobs
 ## 7. Scaling-Law Training Flags (All Default Off for Controlled Baseline)
 
 In `scripts/bench_unified_cell.py`:
+- `--task {mod97,s5,multireg}` (default `mod97`; `s5` = Barrington $\mathsf{NC}^1$-complete group, `multireg` = coupled $\mathbb{Z}_{97}^r$ capacity scaling)
+- `--n_regs INT` (default `2`; register count for `--task multireg`)
+- `--eval_ks INT ...` (default `1 2 4`; recurrent depths evaluated for looped arms & `beta_K` fit)
 - `--chunk_size INT` (default `1`; use `16` for Topology 6 scaling runs)
-- `--quant_mode {ste,rotation}` (default `ste`; `rotation` enables SO(N) rotation trick)
+- `--quant_mode {ste,rotation}` (default `ste`; `rotation` enables fused Triton SO(N) rotation trick)
+- `--step_emb` (adds zero-initialized loop-step embedding inside `UnifiedBitWalkCell`)
+- `--lr_schedule {constant,cosine}` (default `constant`; `cosine` = 5% linear warmup + cosine decay to `0.1 * lr`)
 - `--w_deep FLOAT` (default `0.0`; intermediate-loop CE deep supervision via `chunked_ce`)
 - `--w_distill FLOAT` (default `0.0`; cosine self-distillation from detached deepest `K` loop)
-- `--w_state FLOAT` (default `0.0`; causal per-op `mod 97` probe CE across all arms via `nn.Linear(d_llm, 97)`)
-- `--w_halt FLOAT` (default `0.0`; Stage D PonderNet+Ouro `stage_d_halt_loss` using `per_seq_ce`)
+- `--w_state FLOAT` (default `0.0`; causal per-op intermediate-state probe CE across all arms)
+- `--w_halt FLOAT` (default `0.0`; Stage D PonderNet+Ouro `stage_d_halt_loss` using vectorized `chunked_ce_per_seq`)
 - `--k_min INT` / `--k_max INT` (default `1` / `4`)
 - `--log_rho` (logs power-iteration `rho_hat = ||J_cell||_2` on log steps)
 
@@ -159,7 +166,7 @@ In `scripts/bench_unified_cell.py`:
 
 ## 9. Known Caveats & Open Follow-Ups
 
-- **`evaluate_split` left-padding `position_ids`**: [bench_unified_cell.py](file:///home/everett/BitWalk/scripts/bench_unified_cell.py) left-pads prompts with `cur_mask` without passing explicit shifted `position_ids` (same behavior as before; fix carefully across all 5 arms together if evaluating batched variable-length prompts).
-- **`rotation_ste_bitpack` is PyTorch, not Triton yet**: fast enough for `m_b=4` workspace tensors, can be fused into Triton if profiling shows it's a bottleneck.
-- **`state_supervision_loss` probe uses `h_final`**: fair across all 5 arms (`nn.Linear(d_llm, 97)`); a separate diagnostic probe on `B_codes` / `U_tok` can be added if auditing discrete-only information content.
-- **Do not fix unrelated pre-existing audit findings unasked** (tracked earlier: `bitwalk/harness.py:39` shell breakout, `torch.load` without `weights_only=True` in `server.py:134` + scripts, `engine.cpp:35-63` bounds checks, `unified_engine.py:47-48` device mismatch, `kv_graph.py:83,106`, `thinking_core.py:239-240` CUDA graph key, `.claude/` not in `.gitignore`).
+- **`evaluate_split` is now zero-pad length-bucketed cached eval** (exact for `chunk_size=1` and `chunk_size > 1`, eliminates left-pad chunk-boundary shift).
+- **`.claude/` is now in `.gitignore`** (`formal/` is intentionally not ignored).
+- **`state_supervision_loss` probe uses `h_final`**: fair across all 5 arms (`97` / `120` / `r * 97` classes); a separate diagnostic probe on `B_codes` / `U_tok` can be added if auditing discrete-only information content.
+- **Do not fix unrelated pre-existing audit findings unasked** (tracked earlier: `bitwalk/harness.py:39` shell breakout, `torch.load` without `weights_only=True` in `server.py:134` + scripts, `engine.cpp:35-63` bounds checks, `unified_engine.py:47-48` device mismatch, `kv_graph.py:83,106`, `thinking_core.py:239-240` CUDA graph key).

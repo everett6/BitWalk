@@ -35,6 +35,7 @@ from .unified_kernels import (
     fused_bit_margin_loss,
     fused_gated_residual_rmsnorm,
     fused_online_ce_sum,
+    fused_online_ce_vec,
     fused_rmsnorm,
     fused_scaled_rope_embed,
     fused_scaled_ste_bitpack,
@@ -80,6 +81,7 @@ class CellStepOutput:
     z_logits: Tensor | None  # (B, n_ws, m_b, 64) FP32 pre-quant logits, or None
     p_halt: Tensor  # (B,) per-sequence halt probability in (0, 1)
     M_full: Tensor  # (B, L_seen, d_w) cached workspace memory for future decode tokens
+    mem_kv: tuple[Tensor | None, Tensor | None, Tensor | None] = (None, None, None)
 
 
 class _CrossStreamBlock(nn.Module):
@@ -163,6 +165,8 @@ class UnifiedBitWalkCell(nn.Module):
         logit_scale: float = 3.0,
         project_fn: Callable | None = None,
         quant_mode: QuantMode = "ste",
+        use_step_emb: bool = False,
+        max_steps: int = 32,
     ):
         super().__init__()
         if mode not in ("hybrid", "continuous", "discrete"):
@@ -173,6 +177,8 @@ class UnifiedBitWalkCell(nn.Module):
             raise ValueError(f"d_w ({d_w}) must be divisible by heads ({heads})")
         if chunk_size < 1:
             raise ValueError("chunk_size must be >= 1")
+        if max_steps < 1:
+            raise ValueError("max_steps must be >= 1")
         self.d_llm, self.d_w, self.heads = d_llm, d_w, heads
         self.exch_heads = math.gcd(d_llm, heads) or 1
         while d_llm % self.exch_heads:
@@ -182,6 +188,8 @@ class UnifiedBitWalkCell(nn.Module):
         self.mode, self.chunk_size, self.d_code, self.logit_scale = mode, chunk_size, d_code, logit_scale
         self.project_fn = project_fn
         self.quant_mode = quant_mode
+        self.use_step_emb = use_step_emb
+        self.max_steps = max_steps
 
         # Arm C splits m_b+m_c into two pure-continuous streams with matched blocks/FLOPs (no Q, no RoPE).
         # Arm D uses m_b discrete int64 + m_c continuous. Pure discrete uses m_b+m_c discrete.
@@ -254,6 +262,13 @@ class UnifiedBitWalkCell(nn.Module):
         self.halt_head = nn.Linear(d_w + d_llm, 1)
         nn.init.constant_(self.halt_head.bias, -2.0)
 
+        # Optional zero-initialized loop-step embedding (off by default to preserve param parity & time-homogeneity).
+        if self.use_step_emb:
+            self.step_emb = nn.Embedding(self.max_steps, d_w)
+            nn.init.zeros_(self.step_emb.weight)
+        else:
+            self.step_emb = None
+
     def _ws_len(self, total_tokens: int) -> int:
         if self.chunk_size == 1:
             return total_tokens
@@ -307,6 +322,23 @@ class UnifiedBitWalkCell(nn.Module):
         self._mask_cache[key] = val
         return val
 
+    def _build_masked_allow(
+        self, device: torch.device, pos_start: int, n_q: int, l_k: int, key_mask: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        """Builds ``(safe_allow, has_any_scale)`` once per cell step (shared across discrete & continuous reads)."""
+        k_pos = torch.arange(l_k, device=device)
+        if self.chunk_size == 1:
+            causal = k_pos[None, :] <= torch.arange(pos_start, pos_start + n_q, device=device)[:, None]
+        else:
+            c0 = pos_start // self.chunk_size
+            causal = k_pos[None, :] < (torch.arange(c0, c0 + n_q, device=device) * self.chunk_size)[:, None]
+        allow = causal[None, None] & key_mask[:, None, None, :]  # (B, 1, n_q, l_k)
+        has_any = allow.any(dim=-1)  # (B, 1, n_q)
+        safe_allow = allow.clone()
+        # Avoid softmax(-inf) NaN on fully masked rows (left-pad queries / chunk 0) and zero output cleanly.
+        safe_allow[..., 0] = safe_allow[..., 0] | ~has_any
+        return safe_allow, has_any.squeeze(1)[:, :, None, None]
+
     def _causal_mem_xattn(
         self,
         q_in: Tensor,  # (B, n_q, m, d_w)
@@ -316,41 +348,44 @@ class UnifiedBitWalkCell(nn.Module):
         o_proj: nn.Linear,
         pos_start: int,
         key_mask: Tensor | None = None,  # (B, L_seen) bool
-    ) -> Tensor:
+        M_new: Tensor | None = None,
+        kv_cached: Tensor | None = None,
+        precomputed_key_mask: tuple[Tensor, Tensor] | None = None,
+    ) -> tuple[Tensor, Tensor]:
         """Reads strictly causal (and mask-filtered) prefix of ``M`` for each query position/chunk.
 
-        Every slot ``0..m-1`` at a position/chunk shares the exact same causal KV prefix, so we fold ``m`` into the
-        query head axis via GQA (``enable_gqa=True``): zero ``repeat_interleave``, native Flash/cuDNN ``is_causal=True``
-        when ``key_mask is None, chunk_size==1, pos_start==0, l_k==n_q``, and zero GPU->CPU host sync.
+        Supports incremental ``kv_cached`` updates (``O(n)`` instead of ``O(L_seen)`` projection per decode token) and
+        returns ``(output, kv_full)``.
         """
         bsz, n_q, m, d_w = q_in.shape
         l_k = M.shape[1]
-        if self.chunk_size > 1 and (pos_start // self.chunk_size + n_q - 1) == 0:
-            return torch.zeros_like(q_in)
+        if kv_cached is not None and M_new is not None:
+            kv_full = torch.cat([kv_cached, kv_proj(M_new)], dim=1)
+        else:
+            kv_full = kv_proj(M)
 
-        k_all, v_all = kv_proj(M).chunk(2, dim=-1)
+        if self.chunk_size > 1 and (pos_start // self.chunk_size + n_q - 1) == 0:
+            # Always return updated kv_full so later chunks don't miss chunk-0 keys!
+            return torch.zeros_like(q_in), kv_full
+
+        k_all, v_all = kv_full.chunk(2, dim=-1)
         # (B, n_q, m, H, dh) -> (B, H, m, n_q, dh) -> (B, H*m, n_q, dh)
         q_h = q_proj(q_in).view(bsz, n_q, m, self.heads, self.dh_w).permute(0, 3, 2, 1, 4).reshape(bsz, self.heads * m, n_q, self.dh_w)
         kh = k_all.view(bsz, l_k, self.heads, self.dh_w).transpose(1, 2)
         vh = v_all.view(bsz, l_k, self.heads, self.dh_w).transpose(1, 2)
         use_gqa = m > 1
 
-        if key_mask is not None:
-            k_pos = torch.arange(l_k, device=q_in.device)
-            if self.chunk_size == 1:
-                causal = k_pos[None, :] <= torch.arange(pos_start, pos_start + n_q, device=q_in.device)[:, None]
-            else:
-                c0 = pos_start // self.chunk_size
-                causal = k_pos[None, :] < (torch.arange(c0, c0 + n_q, device=q_in.device) * self.chunk_size)[:, None]
-            allow = causal[None, None] & key_mask[:, None, None, :]  # (B, 1, n_q, l_k)
-            has_any = allow.any(dim=-1)  # (B, 1, n_q)
-            safe_allow = allow.clone()
-            # Avoid softmax(-inf) NaN on fully masked rows (left-pad queries / chunk 0) and zero output cleanly.
-            safe_allow[..., 0] = safe_allow[..., 0] | ~has_any
+        if precomputed_key_mask is not None:
+            safe_allow, has_any_scale = precomputed_key_mask
             y = F.scaled_dot_product_attention(q_h, kh, vh, attn_mask=safe_allow, enable_gqa=use_gqa)
             y = y.view(bsz, self.heads, m, n_q, self.dh_w).permute(0, 3, 2, 1, 4).reshape(bsz, n_q, m, d_w)
-            y = o_proj(y)
-            return y * has_any.squeeze(1)[:, :, None, None].to(y.dtype)
+            return o_proj(y) * has_any_scale.to(y.dtype), kv_full
+
+        if key_mask is not None:
+            safe_allow, has_any_scale = self._build_masked_allow(q_in.device, pos_start, n_q, l_k, key_mask)
+            y = F.scaled_dot_product_attention(q_h, kh, vh, attn_mask=safe_allow, enable_gqa=use_gqa)
+            y = y.view(bsz, self.heads, m, n_q, self.dh_w).permute(0, 3, 2, 1, 4).reshape(bsz, n_q, m, d_w)
+            return o_proj(y) * has_any_scale.to(y.dtype), kv_full
 
         if self.chunk_size == 1 and pos_start == 0 and l_k == n_q:
             y = F.scaled_dot_product_attention(q_h, kh, vh, is_causal=True, enable_gqa=use_gqa)
@@ -364,7 +399,7 @@ class UnifiedBitWalkCell(nn.Module):
 
         y = y.view(bsz, self.heads, m, n_q, self.dh_w).permute(0, 3, 2, 1, 4).reshape(bsz, n_q, m, d_w)
         y = o_proj(y)
-        return y if has_any is None else y * has_any.to(y.dtype)
+        return (y if has_any is None else y * has_any.to(y.dtype)), kv_full
 
     def init_state(self, bsz: int, n_ws: int, device: torch.device, dtype: torch.dtype) -> tuple[Tensor, Tensor]:
         """Zero-state init guaranteeing ``B^(0) in B`` trivially (Theorem 2)."""
@@ -383,6 +418,8 @@ class UnifiedBitWalkCell(nn.Module):
         interventions: dict[str, bool] | None = None,
         force_continuous: bool = False,
         m_mask: Tensor | None = None,
+        kv_past: tuple[Tensor | None, Tensor | None, Tensor | None] | None = None,
+        step_idx: int = 0,
     ) -> CellStepOutput:
         """One unified BitWalk workspace update over ``H_tilde`` (B, n, d_llm).
 
@@ -432,6 +469,21 @@ class UnifiedBitWalkCell(nn.Module):
                 M_new = M_new * new_mask[:, :, None].to(dtype)
         M_full = M_new if M_past is None else torch.cat([M_past, M_new], dim=1)
 
+        kv_d_past, kv_c_past, kv_ca_past = kv_past if kv_past is not None else (None, None, None)
+        kv_d_full: Tensor | None = None
+        kv_c_full: Tensor | None = None
+        kv_ca_full: Tensor | None = None
+        pre_mask = (
+            self._build_masked_allow(device, ws_pos_start, n_ws, M_full.shape[1], full_mask)
+            if (full_mask is not None and not iv.get("disable_t2w", False))
+            else None
+        )
+        s_bias = (
+            self.step_emb.weight[min(max(step_idx, 0), self.max_steps - 1)].to(dtype)
+            if self.step_emb is not None
+            else None
+        )
+
         # Prepare separated discrete and continuous inputs.
         u_disc = None
         if self.m_b > 0:
@@ -445,10 +497,14 @@ class UnifiedBitWalkCell(nn.Module):
                     b_in = torch.randint(-(2**62), 2**62, b_in.shape, device=device, dtype=torch.int64)
                 V_B = self._encode_codes(b_in, scale=math.sqrt(self.d_code), out_dtype=dtype)
             u_disc = self.W_r(V_B) + self.E_reg.to(dtype)
+            if s_bias is not None:
+                u_disc = u_disc + s_bias
             if not iv.get("disable_t2w", False):
-                u_disc = u_disc + self._causal_mem_xattn(
-                    self.norm_d_in(u_disc), M_full, self.q_d_mem, self.kv_d_mem, self.o_d_mem, ws_pos_start, key_mask=full_mask
+                d_read, kv_d_full = self._causal_mem_xattn(
+                    self.norm_d_in(u_disc), M_full, self.q_d_mem, self.kv_d_mem, self.o_d_mem, ws_pos_start,
+                    key_mask=full_mask, M_new=M_new, kv_cached=kv_d_past, precomputed_key_mask=pre_mask,
                 )
+                u_disc = u_disc + d_read
 
         u_cont = None
         if self.m_c > 0:
@@ -459,20 +515,31 @@ class UnifiedBitWalkCell(nn.Module):
                 # Split twin continuous streams cleanly before memory cross-attention (mirrors Arm D).
                 u_a = self.c_aux_in(c_in[:, :, : self.c_split]) + self.E_slot[: self.c_split].to(dtype)
                 u_b = c_in[:, :, self.c_split :] + self.E_slot[self.c_split :].to(dtype)
+                if s_bias is not None:
+                    u_a = u_a + s_bias
+                    u_b = u_b + s_bias
                 if not iv.get("disable_t2w", False):
-                    u_a = u_a + self._causal_mem_xattn(
-                        self.norm_ca_in(u_a), M_full, self.q_ca_mem, self.kv_ca_mem, self.o_ca_mem, ws_pos_start, key_mask=full_mask
+                    a_read, kv_ca_full = self._causal_mem_xattn(
+                        self.norm_ca_in(u_a), M_full, self.q_ca_mem, self.kv_ca_mem, self.o_ca_mem, ws_pos_start,
+                        key_mask=full_mask, M_new=M_new, kv_cached=kv_ca_past, precomputed_key_mask=pre_mask,
                     )
-                    u_b = u_b + self._causal_mem_xattn(
-                        self.norm_c_in(u_b), M_full, self.q_c_mem, self.kv_c_mem, self.o_c_mem, ws_pos_start, key_mask=full_mask
+                    b_read, kv_c_full = self._causal_mem_xattn(
+                        self.norm_c_in(u_b), M_full, self.q_c_mem, self.kv_c_mem, self.o_c_mem, ws_pos_start,
+                        key_mask=full_mask, M_new=M_new, kv_cached=kv_c_past, precomputed_key_mask=pre_mask,
                     )
+                    u_a = u_a + a_read
+                    u_b = u_b + b_read
                 u_cont = torch.cat([u_a, u_b], dim=2)
             else:
                 u_cont = c_in + self.E_slot.to(dtype)
+                if s_bias is not None:
+                    u_cont = u_cont + s_bias
                 if not iv.get("disable_t2w", False):
-                    u_cont = u_cont + self._causal_mem_xattn(
-                        self.norm_c_in(u_cont), M_full, self.q_c_mem, self.kv_c_mem, self.o_c_mem, ws_pos_start, key_mask=full_mask
+                    c_read, kv_c_full = self._causal_mem_xattn(
+                        self.norm_c_in(u_cont), M_full, self.q_c_mem, self.kv_c_mem, self.o_c_mem, ws_pos_start,
+                        key_mask=full_mask, M_new=M_new, kv_cached=kv_c_past, precomputed_key_mask=pre_mask,
                     )
+                    u_cont = u_cont + c_read
 
         # 3. Separated two-stream BitWalk transition (strictly pointwise across n_ws -> causal!).
         flat_d = u_disc.reshape(bsz * n_ws, self.m_b, self.d_w) if u_disc is not None else None
@@ -560,7 +627,16 @@ class UnifiedBitWalkCell(nn.Module):
         h_summary = torch.cat([u_mean, h_mean], dim=-1)
         p_halt = torch.sigmoid(self.halt_head(h_summary.to(self.halt_head.weight.dtype)).squeeze(-1))
 
-        return CellStepOutput(H=H_out, C=C_next, B_codes=B_next, B_bits=B_bits, z_logits=z_logits, p_halt=p_halt, M_full=M_full)
+        return CellStepOutput(
+            H=H_out,
+            C=C_next,
+            B_codes=B_next,
+            B_bits=B_bits,
+            z_logits=z_logits,
+            p_halt=p_halt,
+            M_full=M_full,
+            mem_kv=(kv_d_full, kv_c_full, kv_ca_full),
+        )
 
 
 @dataclass
@@ -574,6 +650,7 @@ class DesignDCache:
     C_hist: list[Tensor | None] = field(default_factory=list)
     B_hist: list[Tensor | None] = field(default_factory=list)
     M_mask_hist: list[Tensor | None] = field(default_factory=list)
+    KV_mem_hist: list[tuple[Tensor | None, Tensor | None, Tensor | None] | None] = field(default_factory=list)
 
     def seq_len(self) -> int:
         return self.prelude.get_seq_length()
@@ -646,6 +723,8 @@ class UnifiedQwenDesignD(nn.Module):
         share_mid_kv: bool = False,
         halt_codec: bool = False,
         quant_mode: QuantMode = "ste",
+        use_step_emb: bool = False,
+        max_steps: int = 32,
     ):
         super().__init__()
         body = qwen_lm.model if hasattr(qwen_lm, "model") else qwen_lm
@@ -668,6 +747,8 @@ class UnifiedQwenDesignD(nn.Module):
             chunk_size=chunk_size,
             halt_codec=halt_codec,
             quant_mode=quant_mode,
+            use_step_emb=use_step_emb,
+            max_steps=max_steps,
         )
         embed_dev = body.embed_tokens.weight.device
         self.cell.to(device=embed_dev, dtype=body.embed_tokens.weight.dtype)
@@ -732,6 +813,7 @@ class UnifiedQwenDesignD(nn.Module):
                 C_hist=[None] * K,
                 B_hist=[None] * K,
                 M_mask_hist=[None] * K,
+                KV_mem_hist=[None] * K,
             )
         elif use_cache and cache is not None and not self.share_mid_kv and len(cache.middle) != K:
             raise ValueError(f"Cache was created for K={len(cache.middle)}, got K={K}")
@@ -773,8 +855,9 @@ class UnifiedQwenDesignD(nn.Module):
                 mid_use_cache = mid_cache is not None
                 m_past = cache.M_hist[k]
                 m_mask_past = cache.M_mask_hist[k] if k < len(cache.M_mask_hist) else None
+                kv_past = cache.KV_mem_hist[k] if k < len(cache.KV_mem_hist) else None
             else:
-                mid_cache, mid_use_cache, m_past, m_mask_past = None, False, None, None
+                mid_cache, mid_use_cache, m_past, m_mask_past, kv_past = None, False, None, None, None
 
             if attention_mask is not None:
                 full_m_mask: Tensor | None = attention_mask.bool()
@@ -783,13 +866,14 @@ class UnifiedQwenDesignD(nn.Module):
             else:
                 full_m_mask = None
 
-            def _loop_body(h_in, h0_in, c_in, b_in):
+            def _loop_body(h_in, h0_in, c_in, b_in, step_i=k):
                 ht = self._run_slice(
                     self.prelude, self.mid_end, h_in, attention_mask, position_ids, pos_emb, mid_cache, mid_use_cache
                 )
                 return self.cell(
                     ht, h0_in, c_in, b_in, M_past=m_past, pos_start=pos_start,
                     interventions=iv, force_continuous=force_continuous, m_mask=full_m_mask,
+                    kv_past=kv_past, step_idx=step_i,
                 )
 
             if use_checkpoint and self.training and not use_cache:
@@ -821,6 +905,7 @@ class UnifiedQwenDesignD(nn.Module):
                     cache.C_hist[k] = c_state
                     cache.B_hist[k] = b_state
                     cache.M_mask_hist[k] = full_m_mask
+                    cache.KV_mem_hist[k] = step_out.mem_kv
 
             if return_deep:
                 deep_hiddens.append(self.body.norm(h))
@@ -912,9 +997,32 @@ def chunked_ce(hidden: Tensor, lm_head_weight: Tensor, labels: Tensor, chunk_tok
     return sum(parts) / y_v.numel()
 
 
+def chunked_ce_per_seq(hidden: Tensor, lm_head_weight: Tensor, labels: Tensor, chunk_toks: int = 512) -> Tensor:
+    """Exact vectorized FP32 per-sequence mean CE ``(B,)`` using ``fused_online_ce_vec`` (single chunked pass)."""
+    bsz = hidden.shape[0]
+    valid = labels != -100
+    counts = valid.sum(dim=1)
+    if not bool(valid.any()):
+        return hidden.new_zeros((bsz,), dtype=torch.float32)
+    h_v = hidden[valid]
+    y_v = labels[valid]
+    row_idx = torch.arange(bsz, device=hidden.device)[:, None].expand_as(labels)[valid]
+
+    def _piece_vec(hc: Tensor, yc: Tensor) -> Tensor:
+        return fused_online_ce_vec(F.linear(hc, lm_head_weight), yc)
+
+    parts = [
+        checkpoint(_piece_vec, hc, yc, use_reentrant=False) if torch.is_grad_enabled() else _piece_vec(hc, yc)
+        for hc, yc in zip(h_v.split(chunk_toks), y_v.split(chunk_toks))
+    ]
+    tok_losses = torch.cat(parts, dim=0)
+    seq_sums = hidden.new_zeros((bsz,), dtype=torch.float32).index_add(0, row_idx, tok_losses)
+    return seq_sums / counts.clamp(min=1).to(torch.float32)
+
+
 @torch.no_grad()
 def workspace_metrics(codes: Tensor, z_logits: Tensor) -> dict[str, float]:
-    """Telemetry required by Kill Criteria #1-#3: ``mean|z|``, ``erank``, dead bits, and unique ratio."""
+    """Telemetry required by Kill Criteria #1-#3: ``mean|z|``, ``erank``, dead bits, unique ratio, margin-band frac."""
     z = z_logits.float()
     bits = (z > 0).float().reshape(-1, z.shape[-2] * z.shape[-1])
     p = bits.mean(0)
@@ -925,12 +1033,14 @@ def workspace_metrics(codes: Tensor, z_logits: Tensor) -> dict[str, float]:
     erank = float((cov.trace() ** 2 / cov.square().sum().clamp(min=1e-9)).item())
     flat_codes = codes.reshape(-1, codes.shape[-1])
     uniq = len({tuple(row) for row in flat_codes.tolist()}) / max(len(flat_codes), 1)
+    za = z.abs()
     return {
-        "z_abs": float(z.abs().mean().item()),
-        "z_min_margin": float(z.abs().amin(dim=(-2, -1)).mean().item()),
+        "z_abs": float(za.mean().item()),
+        "z_min_margin": float(za.amin(dim=(-2, -1)).mean().item()),
         "erank": erank,
         "dead_bits": dead,
         "unique_frac": uniq,
+        "margin_band_frac": float(((za >= 1.5) & (za <= 4.0)).float().mean().item()),
     }
 
 
@@ -946,6 +1056,7 @@ def estimate_cell_spectral_norm(
 ) -> float:
     """Power-iteration estimate of the top singular value ``rho_hat = ||J_cell||_2`` on ``(H_tilde, C_prev)``.
 
+    ``J_cell`` uses the quantizer's straight-through slope, so it describes training signals. It bounds no forward error.
     Monitors Proposition 3's critical regime (``rho_hat ~ 1``): values far below 1 signal vanishing credit
     assignment across ``K`` loops; values sustained above 1.1 warn of perturbation/gradient explosion.
     """

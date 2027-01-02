@@ -14,6 +14,7 @@ from .semantic_codec import SemanticCodec
 from .stacked_25d import Stacked25DReasoner
 from .swarm import LatentAgentSwarm, LatentSwarmOrchestrator, SubtractiveMatrixGrader, SwarmRoPECodec
 from .thinking_core import BitWalkThinkingCore
+from .unified_cell import CellStepOutput, DesignDCache, UnifiedBitWalkCell, UnifiedOutput, UnifiedQwenDesignD
 from .unified_engine import HybridTokenLatentRunner, SketchBridgeArchitect
 
 __all__ = [
@@ -23,6 +24,8 @@ __all__ = [
     "BitWalkSoftTokenBridge",
     "BitWalkThinkingCore",
     "BitWalkTreeReasoner",
+    "CellStepOutput",
+    "DesignDCache",
     "HybridTokenLatentRunner",
     "KVNodeGraph",
     "LatentAgentSwarm",
@@ -42,6 +45,9 @@ __all__ = [
     "SubtractiveMatrixGrader",
     "SwarmRoPECodec",
     "ThoughtQuantizerHead",
+    "UnifiedBitWalkCell",
+    "UnifiedOutput",
+    "UnifiedQwenDesignD",
     "ZeroBloatBitWalkHyperAdapter",
     "build_svd_kitchen_basis",
     "evolve",
