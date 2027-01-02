@@ -14,7 +14,7 @@ We strictly distinguish **analytical laws that can be proven mathematically from
 | Claim | Status | What Establishes It |
 |---|---|---|
 | Parameter ratio of `UnifiedBitWalkCell` shrinks as $\Theta(d^{-1})$ at fixed $d_w$, or stays $\Theta(1)$ at proportional $d_w = c_w d$; HBM weight footprint is $O(1)$ in recurrent depth $K$ | **PROVEN** (Theorem S1) | Exact algebra, checked against PyTorch `numel()` across Qwen `0.5B → 7B` |
-| Chunking (`chunk_size = c`) cuts quadratic workspace-attention FLOPs by an exact factor $c$, reducing asymptotic attention overhead from `57.1%` to `3.6%` of 4 Qwen layers at $c=16$ | **PROVEN** (Theorem S2) | Exact FLOP count from `unified_cell.py`; also proves `kv_out` hoisting saves another `6.9M` FLOPs/tok |
+| Chunking (`chunk_size = c`) cuts quadratic workspace-attention FLOPs by an exact factor $c$, reducing asymptotic attention overhead from `57.1%` to `3.6%` of 4 Qwen layers at $c=16$; hoisted chunk-level `kv_out` + chunk-grouped `W→T` SDPA drops cell linear FLOPs to `6.46M/tok` and peak VRAM by `83.9–89.8%` | **PROVEN** (Theorem S2) | Exact FLOP count from `unified_cell.py` + RTX 5070 fwd+bwd benchmark |
 | Per-loop activation checkpointing bounds saved training activations to $\Theta(K L (d + m_c d_w/c))$, and chunked online-softmax CE cuts FP32 logit HBM from $\Theta(BLV)$ to $\Theta(128 V)$ — independent of $B, L, K$ | **PROVEN** (Theorem S3) | Exact tensor-shape accounting & RTX 5070 kernel verification |
 | Multi-register discrete capacity grows exponentially ($2^{64 m_b}$) at linear cost $O(m_b d_{\text{code}})$; any single-pass machine with $R' < R$ bits hits a loss floor $\ge (R - R') \ln 2$ nats on uniform $R$-bit targets | **PROVEN** (Theorem S4) | Pigeonhole + cross-entropy bound + codec Theorem 1 |
 | Deep-$K$ gradient/perturbation propagation stays bounded iff per-loop Jacobian spectral norm satisfies $\prod_k \rho_k = O(1)$ (and RMSNorm's Jacobian is globally bounded by $\|\gamma\|_\infty / \sqrt{\varepsilon}$, never diverging) | **PROVEN / CONDITIONAL** (Theorem S5) | Chain rule + Lemma 2 of Foundations; empirical $\rho_k$ must be logged (`--log_rho`) |
@@ -100,20 +100,26 @@ $$F_{\text{4L-quad}}(L) = 4 \cdot \frac{L}{2} \cdot 4 d L = 8 d L^2.$$
    - At $c = 64$: $64 / 7168 =$ **0.9%** of 4-layer attention (**64×** smaller).
 3. *(Exact linear-in-$K$ total scaling)* For $K$ recurrent iterations, total middle-stack compute is:
    $$F_{\text{mid}}(K, L, c) = K \cdot \bigl(F_{\text{4L}}(L) + F_{\text{cell}}(L, c)\bigr) = \Theta\!\left(K L \bigl(P_{\text{4L}} + L (d + m d_w / c)\bigr)\right).$$
-4. *(Corollary — Exact `kv_out` Hoisting Savings)* In the current implementation ([`unified_cell.py:601–611`](../bitwalk/unified_cell.py#L601-L611)), `kv_out(norm_ws_out(U_tok))` is applied after gathering chunks to per-token shape `U_tok` (`n` tokens), costing $4 m d d_w$ FLOPs/tok regardless of $c$. Because `kv_out` is pointwise and `U_tok` repeats each chunk vector $c$ times, hoisting `kv_out` onto `U` (`ceil(n/c)` chunks) **before** indexing `tok_c` produces mathematically identical outputs while cutting that term by $c\times$ — saving **`6.88M` FLOPs/tok** at `d=896, d_w=256, m=8, c=16` (`13.38M → 6.50M` FLOPs/tok at `L=128`!). *(Documented here; kept unedited in `unified_cell.py` so the 115 verified tests stay frozen.)*
+4. *(Corollary — Exact `kv_out` Hoisting & Chunk-Grouped `W→T` SDPA — **IMPLEMENTED & VERIFIED**)* In [`unified_cell.py`](../bitwalk/unified_cell.py), `kv_out(norm_ws_out(U))` is hoisted onto the chunk tensor `U` (`(B, n_ws, m_tot, d_w)`) **before** token indexing. For aligned chunks (`pos_start % c == 0` and `n % c == 0`), `W→T` cross-attention runs directly as chunk-grouped SDPA (`L_q = c, L_k = m_tot`), eliminating both `U_tok` and per-token `(k_o, v_o)` allocations — saving **`6.88M` FLOPs/tok** (`13.38M → 6.50M` FLOPs/tok at `c=16, L=128`), cutting peak cell fwd+bwd VRAM by **83.8–89.8%** (`2,723.1 → 439.7 MB` at `c=16, B=4, L=1024`), and speeding up the cell step by **1.93×–3.62×** on RTX 5070 (`tests/test_unified_cell.py::test_hoisted_kv_out_exact_fwd_bwd_parity`).
 
 ### Exact Middle-Block FLOPs/Token (`Qwen2.5-0.5B`: `4L` = `119.28M + 7,168·L` FLOPs/tok)
 
-| Implementation & `chunk_size` | Linear / tok | Quad Slope (`× L`) | % of 4L Quad | `L=128` (% of 4L) | `L=512` (% of 4L) | `L=2048` (% of 4L) | `L=8192` (% of 4L) |
+| Configuration (`chunk_size`) | Linear / tok | Quad Slope (`× L`) | % of 4L Quad | `L=128` (% of 4L) | `L=512` (% of 4L) | `L=2048` (% of 4L) | `L=8192` (% of 4L) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Current `c = 1`** | 33.19M | 4,096 | 57.1% | 33.71M (28.1%) | 35.29M (28.7%) | 41.58M (31.0%) | 66.74M (37.5%) |
-| **Current `c = 4`** | 11.81M | 1,024 | 14.3% | 11.94M (9.9%) | 12.33M (10.0%) | 13.91M (10.4%) | 20.20M (11.3%) |
-| **Current `c = 16`** | 13.34M\* | 256 | **3.6%** | 13.38M (11.1%) | 13.48M (11.0%) | 13.87M (10.4%) | 15.44M (8.7%) |
-| **Current `c = 64`** | 12.35M\* | 64 | **0.9%** | 12.36M (10.3%) | 12.39M (10.1%) | 12.48M (9.3%) | 12.88M (7.2%) |
-| *Hoisted `kv_out`, `c = 16`* | *6.46M* | *256* | ***3.6%*** | *6.50M (5.4%)* | *6.59M (5.4%)* | *6.99M (5.2%)* | *8.56M (4.8%)* |
-| *Hoisted `kv_out`, `c = 64`* | *5.13M* | *64* | ***0.9%*** | *5.14M (4.3%)* | *5.16M (4.2%)* | *5.26M (3.9%)* | *5.65M (3.2%)* |
+| **`c = 1` (per-token)** | 33.19M | 4,096 | 57.1% | 33.71M (28.1%) | 35.29M (28.7%) | 41.58M (31.0%) | 66.74M (37.5%) |
+| **`c = 16` (hoisted, current)** | **6.46M** | **256** | **3.6%** | **6.50M (5.4%)** | **6.59M (5.4%)** | **6.99M (5.2%)** | **8.56M (4.8%)** |
+| **`c = 64` (hoisted, current)** | **5.13M** | **64** | **0.9%** | **5.14M (4.3%)** | **5.16M (4.2%)** | **5.26M (3.9%)** | **5.65M (3.2%)** |
+| *`c = 16` before `kv_out` hoist* | *13.34M* | *256* | *3.6%* | *13.38M (11.1%)* | *13.48M (11.0%)* | *13.87M (10.4%)* | *15.44M (8.7%)* |
+| *`c = 64` before `kv_out` hoist* | *12.35M* | *64* | *0.9%* | *12.36M (10.3%)* | *12.39M (10.1%)* | *12.48M (9.3%)* | *12.88M (7.2%)* |
 
-*\*At `c > 1`, `kv_out` is currently unhoisted (`7.34M` FLOPs/tok for `U_tok` vs `0.46M` hoisted at `c=16`).*
+### Measured RTX 5070 `UnifiedBitWalkCell` Fwd+Bwd Impact (`B=4, d=896, d_w=256, BF16`)
+
+| `chunk_size` & `L` | Before (`kv_out` on `U_tok`) | After (hoisted + chunk-grouped SDPA) | Speedup | Peak VRAM Saved |
+|---|---:|---:|---:|---:|
+| `c=16, L=512` | 11.031 ms / 1,360.7 MB | **5.707 ms / 220.7 MB** | **1.93×** | **-1,140.0 MB (-83.8%)** |
+| `c=64, L=512` | 9.949 ms / 1,335.2 MB | **5.364 ms / 145.6 MB** | **1.85×** | **-1,189.6 MB (-89.1%)** |
+| `c=16, L=1024` | 21.673 ms / 2,723.1 MB | **7.732 ms / 439.7 MB** | **2.80×** | **-2,283.4 MB (-83.9%)** |
+| `c=64, L=1024` | 19.162 ms / 2,646.6 MB | **5.290 ms / 270.0 MB** | **3.62×** | **-2,376.6 MB (-89.8%)** |
 
 ---
 

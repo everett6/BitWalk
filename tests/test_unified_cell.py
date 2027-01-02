@@ -385,3 +385,82 @@ def test_workspace_metrics_margin_band_frac():
     codes = torch.zeros(1, 1, 1, dtype=torch.int64)
     m = workspace_metrics(codes, z)
     assert abs(m["margin_band_frac"] - 0.5) < 1e-6
+
+
+@pytest.mark.parametrize(
+    "pos_start,n,use_mask",
+    [
+        (0, 16, False),  # aligned chunks
+        (0, 16, True),   # aligned chunks + padding mask
+        (4, 8, False),   # offset aligned chunks
+        (2, 9, True),    # unaligned spanning 3 chunks + mask
+        (7, 1, False),   # single-token decode
+    ],
+)
+def test_hoisted_kv_out_exact_fwd_bwd_parity(pos_start, n, use_mask):
+    """Hoisted chunk-level kv_out & chunk-grouped SDPA must match naive token-expanded U_tok fwd+bwd identically."""
+    torch.manual_seed(31)
+    cell = UnifiedBitWalkCell(d_llm=64, d_w=32, heads=4, m_b=2, m_c=2, d_code=128, mode="hybrid", chunk_size=4)
+    with torch.no_grad():
+        cell.g_out.fill_(0.7)
+    bsz, l_past = 2, pos_start
+    h_in = torch.randn(bsz, n, 64)
+    m_past = torch.randn(bsz, l_past, 32) if l_past > 0 else None
+    m_mask = None
+    if use_mask:
+        m_mask = torch.ones(bsz, l_past + n, dtype=torch.bool)
+        m_mask[0, : l_past + 2] = False
+        m_mask[1, : l_past + 5] = False
+
+    # Capture kv_out input shape and run hoisted path.
+    kv_shapes = []
+    hk = cell.kv_out.register_forward_pre_hook(lambda _m, a: kv_shapes.append(tuple(a[0].shape)))
+    h1 = h_in.clone().requires_grad_(True)
+    out1 = cell(h1, h1, M_past=m_past, pos_start=pos_start, m_mask=m_mask)
+    loss1 = out1.H.square().mean() + out1.p_halt.mean()
+    loss1.backward()
+    hk.remove()
+
+    n_ws = (pos_start + n - 1) // 4 - pos_start // 4 + 1
+    assert kv_shapes == [(bsz, n_ws, 4, 32)], f"Expected hoisted kv_out shape {(bsz, n_ws, 4, 32)}, got {kv_shapes}"
+    g_h1 = h1.grad.clone()
+    g_kv1 = cell.kv_out.weight.grad.clone()
+    g_q1 = cell.q_out.weight.grad.clone()
+    g_halt1 = cell.halt_head.weight.grad.clone()
+
+    # Compare against exact naive token-expanded U_tok reference using captured (H_tilde, U) of the same forward pass.
+    cell.zero_grad(set_to_none=True)
+    u_cap, ht_cap = [], []
+    hk_u = cell.norm_ws_out.register_forward_pre_hook(lambda _m, a: u_cap.append(a[0].detach().clone()))
+    hk_ht = cell.norm_out.register_forward_pre_hook(lambda _m, a: ht_cap.append(a[0].detach().clone()))
+    with torch.no_grad():
+        cell(h_in, h_in, M_past=m_past, pos_start=pos_start, m_mask=m_mask)
+    hk_u.remove()
+    hk_ht.remove()
+    tok_c = torch.arange(pos_start, pos_start + n) // 4 - (pos_start // 4)
+    ht = ht_cap[0].requires_grad_(True)
+    u_r = u_cap[0].requires_grad_(True)
+    ut = u_r[:, tok_c]
+    qo = cell.q_out(cell.norm_out(ht)).view(bsz * n, 1, cell.exch_heads, cell.dh_llm).transpose(1, 2)
+    ko, vo = cell.kv_out(cell.norm_ws_out(ut)).chunk(2, dim=-1)
+    dl = F.scaled_dot_product_attention(
+        qo,
+        ko.view(bsz * n, 4, cell.exch_heads, cell.dh_llm).transpose(1, 2),
+        vo.view(bsz * n, 4, cell.exch_heads, cell.dh_llm).transpose(1, 2),
+    ).transpose(1, 2).reshape(bsz, n, 64)
+    h_exact = ht + torch.tanh(cell.g_out) * cell.o_out(dl)
+    if m_mask is not None:
+        w = m_mask[:, -n:].float()
+        denom = w.sum(dim=1, keepdim=True).clamp(min=1.0)
+        um = (ut.mean(dim=2) * w[:, :, None]).sum(dim=1) / denom
+        hm = (ht * w[:, :, None]).sum(dim=1) / denom
+    else:
+        um, hm = ut.mean(dim=(1, 2)), ht.mean(dim=1)
+    p_exact = torch.sigmoid(cell.halt_head(torch.cat([um, hm], dim=-1)).squeeze(-1))
+    assert torch.allclose(out1.H, h_exact, atol=1e-5), (out1.H - h_exact).abs().max()
+    assert torch.allclose(out1.p_halt, p_exact, atol=1e-6), (out1.p_halt - p_exact).abs().max()
+    (h_exact.square().mean() + p_exact.mean()).backward()
+    assert torch.allclose(g_kv1, cell.kv_out.weight.grad, atol=1e-5), (g_kv1 - cell.kv_out.weight.grad).abs().max()
+    assert torch.allclose(g_q1, cell.q_out.weight.grad, atol=1e-5), (g_q1 - cell.q_out.weight.grad).abs().max()
+    assert torch.allclose(g_halt1, cell.halt_head.weight.grad, atol=1e-5), (g_halt1 - cell.halt_head.weight.grad).abs().max()
+    assert torch.isfinite(g_h1).all()

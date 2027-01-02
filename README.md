@@ -35,7 +35,7 @@ formal Lean 4 proofs, analytical scaling-law derivations, and every result — i
 |---|---|---|---|
 | **1. External packed plans** | Search or a planner fills an `int64`; an exact orthogonal RoPE codec turns it into one soft token for the LLM | `codec.py`, `bridge.py`, `rl.py` | Verified exact (`100%` recovery); search helps puzzles, soft token matches text |
 | **2. Separate discrete thinking** | The model snaps hidden states to `int64` registers and steps alone (up to 64 ticks at `0.40 ms/step`) | `fsq_language.py`, `thinking_core.py`, `semantic_codec.py` | Works on synthetic chains/sums/deduction; whole-sentence English codec failed (`16.8%` unseen wording, gate closed) |
-| **3. Unified Recurrent Transformer (Design D)** | Loop Qwen's middle 4 layers (`10..13`) $K$ times alongside a **prefix-causal** hybrid workspace (`4 × int64` + `4 × 256` continuous) with 8 fused Triton kernels | `unified_cell.py`, `unified_kernels.py`, `scripts/bench_unified_cell.py` | Implemented, unit-tested (`115/115`), formally analyzed + Lean 4 core; 5-arm training runs ready for GPU / Cloud TPU |
+| **3. Unified Recurrent Transformer (Design D)** | Loop Qwen's middle 4 layers (`10..13`) $K$ times alongside a **prefix-causal** hybrid workspace (`4 × int64` + `4 × 256` continuous) with 8 fused Triton kernels | `unified_cell.py`, `unified_kernels.py`, `scripts/bench_unified_cell.py` | Implemented, unit-tested (`145/145`), formally analyzed + Lean 4 core; 5-arm training runs ready for GPU / Cloud TPU |
 
 ![A planner or the model itself fills an int64; codec and bridge turn it into one soft token](results/figures/architecture.png)
 
@@ -193,7 +193,7 @@ Full derivations and exact code-verified tables live in [`docs/BITWALK_SCALING_L
 ### Proven analytical scaling laws (Theorems S1–S6)
 
 - **Parameter ratio shrinks with scale (Theorem S1):** For fixed `d_w=256`, `UnifiedBitWalkCell`'s parameter share relative to 4 middle Qwen layers drops as `Θ(d⁻¹)`: **9.1%** (`0.5B`) → **4.9%** (`1.5B`) → **4.3%** (`3B`) → **3.5%** (`7B`). At proportional `d_w ≈ 0.286d`, the share stays scale-invariant (`~9%`). Unique weights in HBM are `O(1)` in recurrent depth `K`, while `N_eff(K)` on `0.5B` scales from **363.3M** (`K=1`) to **428.4M** (`K=2`), **753.8M** (`K=7`), and **2.12B** (`K=28`).
-- **Chunk amortization cuts quadratic overhead 16×–64× (Theorem S2):** At `chunk_size=16`, quadratic workspace attention falls from **4,096 FLOPs/tok²** (`57.1%` of 4 Qwen layers) to **256 FLOPs/tok²** (**3.6%**); at `chunk_size=64` to **0.9%**. Hoisting `kv_out` onto chunk vectors before per-token gathering saves an additional `6.88M FLOPs/tok` (`13.38M → 6.50M` at `L=128`).
+- **Chunk amortization cuts quadratic overhead 16×–64× (Theorem S2):** At `chunk_size=16`, quadratic workspace attention falls from **4,096 FLOPs/tok²** (`57.1%` of 4 Qwen layers) to **256 FLOPs/tok²** (**3.6%**); at `chunk_size=64` to **0.9%**. Hoisting `kv_out` onto chunk vectors with chunk-grouped `W→T` SDPA saves another `6.88M FLOPs/tok` (`13.38M → 6.50M` at `L=128`), cutting peak `UnifiedBitWalkCell` fwd+bwd VRAM **83.9%** (`2,723.1 → 439.7 MB`) and running **2.80×–3.62×** faster at `L=1024` on RTX 5070.
 - **Bounded memory & O(1) CE logits (Theorem S3):** BF16 inference cache adds `2,560 B/tok` per `K` (`+25.0%` vs 24L at `K=2`). Per-loop activation checkpointing keeps saved activations to `Θ(KL(d + m_c d_w/c))`, and chunked online-softmax CE caps FP32 logit HBM at **`77.8 MB`** (`chunk_n=128`, `V=151,936`) — saving **9.96 GB → 77.8 MB (128×)** at `B=16, L=1024`.
 - **Discrete capacity elbow & exponential register scaling (Theorem S4):** `m_b` `int64` registers represent `2^(64 m_b)` states at linear cost `O(m_b d_code)`. Single-pass machines with `R' < R` bits face a loss floor `≥ (R − R') ln 2` nats on uniform `R`-bit targets.
 - **Deep-`K` stability & rotation-trick gradients (Theorem S5):** RMSNorm's Jacobian is globally bounded by `‖γ‖∞ / √ε` (never diverging). Sigmoid-STE attenuates by up to `4⁻ᴷ` when logits saturate, so `rotation_ste_bitpack` preserves unit-norm gradient transport at deep `K`.
@@ -844,7 +844,16 @@ README were measured before this kernel existed.
 | `fused_bit_margin_loss` `(32768×64 fp32)` | 0.358 ms / 164.0 MB | 0.168 ms / 116.0 MB | **2.13×** | **-48.0 MB** |
 | `fused_scaled_ste_bitpack` `(32768×64 fp32)` | 0.293 ms / 166.0 MB | 0.169 ms / 140.3 MB | **1.73×** | **-25.8 MB** |
 
-*(These are kernel micro-benchmarks. The 5-arm Design D model training benchmarks in `scripts/bench_unified_cell.py` are unit-tested (`115/115`) and ready to run, with no trained checkpoint numbers reported yet.)*
+*(These are kernel micro-benchmarks. Full 5-arm Design D model training benchmarks in `scripts/bench_unified_cell.py` are unit-tested (`145/145`) and ready to run, with no trained checkpoint numbers reported yet.)*
+
+**Hoisted `kv_out` + chunk-grouped `W→T` SDPA (`bitwalk/unified_cell.py`, `B=4, d=896, d_w=256, BF16`, fwd+bwd, RTX 5070):**
+
+| `chunk_size` & `L` | Before (`kv_out` on `U_tok`) | After (hoisted on `U`) | Speedup | Peak VRAM saved |
+|---|---:|---:|---:|---:|
+| `chunk_size=16, L=512` | 11.031 ms / 1,360.7 MB | **5.707 ms / 220.7 MB** | **1.93×** | **-1,140.0 MB (-83.8%)** |
+| `chunk_size=64, L=512` | 9.949 ms / 1,335.2 MB | **5.364 ms / 145.6 MB** | **1.85×** | **-1,189.6 MB (-89.1%)** |
+| `chunk_size=16, L=1024` | 21.673 ms / 2,723.1 MB | **7.732 ms / 439.7 MB** | **2.80×** | **-2,283.4 MB (-83.9%)** |
+| `chunk_size=64, L=1024` | 19.162 ms / 2,646.6 MB | **5.290 ms / 270.0 MB** | **3.62×** | **-2,376.6 MB (-89.8%)** |
 
 ## Reproduce
 

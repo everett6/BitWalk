@@ -596,33 +596,51 @@ class UnifiedBitWalkCell(nn.Module):
             ws_parts.append(c_out)
 
         # 6. W -> T zero-initialized gated cross-attention (token i reads ONLY its own workspace!).
+        # Hoist norm_ws_out + kv_out onto chunk vectors U (B, n_ws, m_tot, d_w) BEFORE token gather:
+        # both ops are pointwise, so this is mathematically identical while cutting kv_out FLOPs & K/V activations by chunk_size.
         U = torch.cat(ws_parts, dim=-2)  # (B, n_ws, m_b + m_c, d_w)
-        if self.chunk_size > 1:
-            tok_c = torch.arange(pos_start, pos_start + n, device=device) // self.chunk_size - (pos_start // self.chunk_size)
-            U_tok = U[:, tok_c]  # (B, n, m_tot, d_w)
-        else:
-            U_tok = U
-        m_tot = U_tok.shape[2]
+        m_tot = U.shape[2]
+        aligned_chunks = self.chunk_size > 1 and (pos_start % self.chunk_size == 0) and (n % self.chunk_size == 0)
+        tok_c = (
+            torch.arange(pos_start, pos_start + n, device=device) // self.chunk_size - (pos_start // self.chunk_size)
+            if self.chunk_size > 1 and not aligned_chunks
+            else None
+        )
 
         if iv.get("disable_w2t", False):
             H_out = H_tilde
         else:
-            q_o = self.q_out(self.norm_out(H_tilde)).view(bsz * n, 1, self.exch_heads, self.dh_llm).transpose(1, 2)
-            k_o, v_o = self.kv_out(self.norm_ws_out(U_tok)).chunk(2, dim=-1)
-            kh_o = k_o.view(bsz * n, m_tot, self.exch_heads, self.dh_llm).transpose(1, 2)
-            vh_o = v_o.view(bsz * n, m_tot, self.exch_heads, self.dh_llm).transpose(1, 2)
-            delta = F.scaled_dot_product_attention(q_o, kh_o, vh_o).transpose(1, 2).reshape(bsz, n, self.d_llm)
+            k_ws, v_ws = self.kv_out(self.norm_ws_out(U)).chunk(2, dim=-1)  # (B, n_ws, m_tot, d_llm)
+            if aligned_chunks:
+                # Zero-materialization chunk-grouped SDPA: each chunk's `chunk_size` tokens share its (m_tot, d_llm) K/V.
+                q_o = self.q_out(self.norm_out(H_tilde)).view(bsz * n_ws, self.chunk_size, self.exch_heads, self.dh_llm).transpose(1, 2)
+                kh_o = k_ws.view(bsz * n_ws, m_tot, self.exch_heads, self.dh_llm).transpose(1, 2)
+                vh_o = v_ws.view(bsz * n_ws, m_tot, self.exch_heads, self.dh_llm).transpose(1, 2)
+                delta = F.scaled_dot_product_attention(q_o, kh_o, vh_o).transpose(1, 2).reshape(bsz, n, self.d_llm)
+            else:
+                k_o, v_o = (k_ws[:, tok_c], v_ws[:, tok_c]) if tok_c is not None else (k_ws, v_ws)
+                q_o = self.q_out(self.norm_out(H_tilde)).view(bsz * n, 1, self.exch_heads, self.dh_llm).transpose(1, 2)
+                kh_o = k_o.view(bsz * n, m_tot, self.exch_heads, self.dh_llm).transpose(1, 2)
+                vh_o = v_o.view(bsz * n, m_tot, self.exch_heads, self.dh_llm).transpose(1, 2)
+                delta = F.scaled_dot_product_attention(q_o, kh_o, vh_o).transpose(1, 2).reshape(bsz, n, self.d_llm)
             alpha = torch.tanh(self.g_out).to(dtype)
             H_out = H_tilde + alpha * self.o_out(delta)
 
         # 7. Per-sequence halt probability (valid in Stage D; ignored when K is fixed).
+        # Reduce over m_tot on chunk tensor U before token weighting (never allocates U_tok!).
+        u_slot = U.mean(dim=2)  # (B, n_ws, d_w)
         if new_mask is not None:
-            w_tok = new_mask.to(U_tok.dtype)
+            w_tok = new_mask.to(u_slot.dtype)
             denom = w_tok.sum(dim=1, keepdim=True).clamp(min=1.0)
-            u_mean = (U_tok.mean(dim=2) * w_tok[:, :, None]).sum(dim=1) / denom
+            if aligned_chunks:
+                w_chunk = w_tok.view(bsz, n_ws, self.chunk_size).sum(dim=-1, keepdim=True)
+                u_mean = (u_slot * w_chunk).sum(dim=1) / denom
+            else:
+                u_tok_mean = u_slot[:, tok_c] if tok_c is not None else u_slot
+                u_mean = (u_tok_mean * w_tok[:, :, None]).sum(dim=1) / denom
             h_mean = (H_tilde * w_tok[:, :, None]).sum(dim=1) / denom
         else:
-            u_mean = U_tok.mean(dim=(1, 2))
+            u_mean = u_slot.mean(dim=1) if (aligned_chunks or tok_c is None) else u_slot[:, tok_c].mean(dim=1)
             h_mean = H_tilde.mean(dim=1)
         h_summary = torch.cat([u_mean, h_mean], dim=-1)
         p_halt = torch.sigmoid(self.halt_head(h_summary.to(self.halt_head.weight.dtype)).squeeze(-1))
